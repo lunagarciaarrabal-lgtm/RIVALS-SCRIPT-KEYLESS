@@ -1,0 +1,3511 @@
+-- PRIVATE HUB V4.7: combined V4.5 original and V4.7 interface. Standard Lua syntax.
+-- Use only in an authorized test environment. Camera and scene extensions remain Studio-only.
+-- No Aim Trainer, no simulated Lab.
+-- Equivalentes locales de funciones auxiliares de Luau; sin modificar las tablas globales.
+local function copyTable(source)
+    local result = {}
+    for key, value in pairs(source) do
+        result[key] = value
+    end
+    return result
+end
+
+local function clearTable(source)
+    for key in pairs(source) do
+        source[key] = nil
+    end
+end
+
+local function clamp(value, minimum, maximum)
+    if minimum > maximum then
+        error("minimum must be less than or equal to maximum", 2)
+    end
+    if value < minimum then return minimum end
+    if value > maximum then return maximum end
+    return value
+end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local Stats = game:GetService("Stats")
+local HttpService = game:GetService("HttpService")
+
+if not RunService:IsClient() then return end
+-- Cerrar una instancia anterior antes de crear la interfaz nueva.
+for _, key in ipairs({"PrivateHubV47CombinedCleanup", "PrivateHubV47VisualCleanup", "PrivateHubV46VisualCleanup", "RivalsV4Cleanup", "RivalsV3Cleanup"}) do
+    if type(_G[key]) == "function" then
+        local ok, err = pcall(_G[key])
+        if not ok then warn("Error al limpiar la instancia anterior: " .. tostring(err)) end
+    end
+end
+
+local me = Players.LocalPlayer
+if not me then return end
+local camera = workspace.CurrentCamera
+
+local active = true
+local connections = {}
+local highlights = {}
+local selectedTarget = nil
+local selectedRageTarget = nil
+local rageTargetRevision = 0
+local rageTargetMode = "NONE"
+local testMode = false
+local ui = {}
+-- V4.4: state for UI-only features (not gameplay settings).
+local v44 = {started = os.clock(), log = {}, catalog = {}, profiles = {}, logPage = 1,
+    errorsOnly = false, sampleHistory = {}, sampleMin = nil, sampleMax = nil,
+    totalFrames = 0, totalTime = 0, lastFps = nil, lastPing = "Ping: --", lastMemory = "Memory: --"}
+local v45 = {safe = true, undo = {}, redo = {}, pingCount = 0, pingTotal = 0, alerts = {}}
+local diagnostics = {entries = {}, errors = 0, last = "Iniciando V4.7 Combined"}
+local function record(message, isError)
+    local line = tostring(message):gsub("[%c]", " "):sub(1, 200)
+    diagnostics.last = line
+    if isError then diagnostics.errors = diagnostics.errors + 1 end
+    if diagnostics.entries[#diagnostics.entries] ~= line then
+        table.insert(diagnostics.entries, line)
+        if #diagnostics.entries > 12 then table.remove(diagnostics.entries, 1) end
+    end
+    local ok, stamp = pcall(os.date, "%H:%M:%S")
+    if not ok or type(stamp) ~= "string" then stamp = string.format("+%.0fs", os.clock() - v44.started) end
+    local previous = v44.log[#v44.log]
+    if previous and previous.message == line and previous.isError == (isError == true) then
+        previous.count = previous.count + 1
+        previous.time = stamp
+    else
+        table.insert(v44.log, {time = stamp, message = line, isError = isError == true, count = 1})
+        if #v44.log > 100 then table.remove(v44.log, 1) end
+    end
+    if isError then warn("Private Hub: " .. line) end
+end
+local function clearHighlights()
+    for player, h in pairs(highlights) do
+        h:Destroy()
+        highlights[player] = nil
+    end
+end
+local flyAttachment, flyVelocity
+local cleanup
+local stopFly
+local resetRagebot
+local requestRagebot
+local rageStatusLabel
+local v46 = {camera = nil, original = nil, last = nil}
+local v47 = {}
+
+local settings = {
+    Aimbot = false,
+    Ragebot = false,
+    ESP = false,
+    TargetLock = false,
+    Fly = false,
+    NoClip = false,
+    ["Aimbot V2"] = false,
+    FlySpeed = 80,
+    ZoomDistance = 12,
+    CinemaSeconds = 12,
+    CinemaAngle = 25,
+    SceneBrightness = 2,
+    SceneHour = 14,
+    CCBr = 0,
+    CCContrast = 0,
+    CCSaturation = 0,
+    InterfaceHz = 30,
+    FontStyle = 1,
+    FontScale = 100,
+    HUDEditor = false,
+    HUDShowFPS = true,
+    HUDShowPing = true,
+    HUDShowMemory = true,
+    HUDShowSession = true,
+    HUDFPSX = 12, HUDFPSY = 12,
+    HUDPingX = 12, HUDPingY = 24,
+    HUDMemoryX = 12, HUDMemoryY = 36,
+    HUDSessionX = 12, HUDSessionY = 48,
+    CrosshairPreset1 = "", CrosshairPreset2 = "", CrosshairPreset3 = "",
+    RGBCrosshair = false,
+    RGBSpeed = 100,
+    InterfaceSound = false,
+    SoundAsset = "", SoundVolume = 30,
+    TabOrder = "Home,Main,Visuals,Stats,Menu,Settings,Search,Favorites",
+    LoadingScreen = true,
+    UIAnimations = true,
+    AnimationSpeed = 100,
+    AutoDiagnostics = true,
+    CustomCameraFOV = false,
+    CameraFOV = 70,
+    FOV = 500,
+    Smoothness = 0.45,
+    ShowFOV = true,
+    FOVColor = 1,
+    Crosshair = false,
+    CrosshairSize = 10,
+    CrosshairColor = 1,
+    RGBMenu = false,
+    MenuOpacity = 100,
+    Theme = 1,
+    MenuKey = "K",
+    ManualKey = "F8",
+    CloseKey = "End",
+    PerformanceMode = false,
+    Notifications = true,
+    AutoSave = true,
+    UIScale = 100,
+    HUDEnabled = false,
+    HUDCorner = 1,
+    HUDScale = 100,
+    CustomBackground = "12121B",
+    CustomButton = "2B2B38",
+    CustomAccent = "FF4160",
+    Favorites = "",
+    MenuWidth = 400,
+    MenuHeight = 460,
+    CompactMode = false,
+    QuickAccess = true,
+    CrosshairShape = 1,
+    CrosshairThickness = 2,
+    CrosshairGap = 3,
+    CrosshairOpacity = 100,
+    PerformanceAlerts = false,
+    AlertFPS = 30,
+    AlertPing = 150,
+    Language = "EN"
+}
+
+-- Solo se guardan preferencias visuales y atajos; nunca funciones de juego.
+-- Preferencias visuales; persistencia JSON local opcional.
+local preferenceKeys = {"CameraFOV", "FOV", "ShowFOV", "FOVColor", "Crosshair", "CrosshairSize", "CrosshairColor", "RGBMenu", "MenuOpacity", "Theme", "MenuKey", "ManualKey", "CloseKey", "PerformanceMode", "Notifications", "AutoSave", "UIScale", "HUDEnabled", "HUDCorner", "HUDScale", "CustomBackground", "CustomButton", "CustomAccent", "Favorites", "MenuWidth", "MenuHeight", "CompactMode", "QuickAccess", "CrosshairShape", "CrosshairThickness", "CrosshairGap", "CrosshairOpacity", "PerformanceAlerts", "AlertFPS", "AlertPing", "Language"}
+-- Runtime scene activations are intentionally never serialized.
+for _,key in ipairs({"ZoomDistance","CinemaSeconds","CinemaAngle","SceneBrightness","SceneHour","CCBr","CCContrast","CCSaturation","InterfaceHz","FontStyle","FontScale","HUDEditor","HUDShowFPS","HUDShowPing","HUDShowMemory","HUDShowSession","HUDFPSX","HUDFPSY","HUDPingX","HUDPingY","HUDMemoryX","HUDMemoryY","HUDSessionX","HUDSessionY","CrosshairPreset1","CrosshairPreset2","CrosshairPreset3","RGBCrosshair","RGBSpeed","InterfaceSound","SoundAsset","SoundVolume","TabOrder","LoadingScreen","UIAnimations","AnimationSpeed","AutoDiagnostics"}) do table.insert(preferenceKeys,key) end
+local defaults = copyTable(settings)
+function v47.normalizeOrder(value)
+    local allowed, seen, list = {}, {}, {}
+    for key in defaults.TabOrder:gmatch("[^,]+") do allowed[key] = true end
+    if type(value) ~= "string" or #value > 150 then return defaults.TabOrder end
+    for key in value:gmatch("[^,]+") do
+        if not allowed[key] or seen[key] then return defaults.TabOrder end
+        seen[key] = true; list[#list+1] = key
+    end
+    return #list == 8 and table.concat(list,",") or defaults.TabOrder
+end
+function v47.parsePreset(value)
+    if type(value) ~= "string" or #value > 80 then return nil end
+    local shape,size,thick,gap,opacity,color,rgb = value:match("^(%d+),(%d+),(%d+),(%d+),(%d+),(%d+),([01])$")
+    if not shape then return nil end
+    return {CrosshairShape=clamp(tonumber(shape),1,5),CrosshairSize=clamp(tonumber(size),4,24),CrosshairThickness=clamp(tonumber(thick),1,6),CrosshairGap=clamp(tonumber(gap),0,18),CrosshairOpacity=clamp(tonumber(opacity),10,100),CrosshairColor=clamp(tonumber(color),1,6),RGBCrosshair=rgb=="1"}
+end
+function v47.encodePreset(data)
+    return string.format("%d,%d,%d,%d,%d,%d,%d",math.floor(data.CrosshairShape),math.floor(data.CrosshairSize),math.floor(data.CrosshairThickness),math.floor(data.CrosshairGap),math.floor(data.CrosshairOpacity),math.floor(data.CrosshairColor),data.RGBCrosshair and 1 or 0)
+end
+local prefsFile = "RivalsPrivateHubV47CombinedPrefs.json"
+local keyNames = {"MenuKey", "ManualKey", "CloseKey"}
+local validKeys = {End = true, Home = true, Insert = true, Delete = true, PageUp = true, PageDown = true}
+for i = 1, 12 do validKeys["F" .. i] = true end
+for _, key in ipairs({"B", "G", "H", "J", "K", "L", "M", "N", "O", "P", "U", "V", "X", "Y", "Z"}) do validKeys[key] = true end
+
+local themes = {
+    {name = "Crimson", background = Color3.fromRGB(18,18,27), button = Color3.fromRGB(43,43,56), on = Color3.fromRGB(165,35,65), accent = Color3.fromRGB(255,45,75), title = Color3.fromRGB(255,65,95), holder = Color3.fromRGB(32,32,43), track = Color3.fromRGB(70,70,85)},
+    {name = "Ocean", background = Color3.fromRGB(15,24,39), button = Color3.fromRGB(34,48,69), on = Color3.fromRGB(27,90,158), accent = Color3.fromRGB(72,158,255), title = Color3.fromRGB(125,190,255), holder = Color3.fromRGB(23,36,55), track = Color3.fromRGB(57,77,104)},
+    {name = "Violet", background = Color3.fromRGB(24,18,35), button = Color3.fromRGB(52,42,70), on = Color3.fromRGB(108,58,164), accent = Color3.fromRGB(185,110,255), title = Color3.fromRGB(208,163,255), holder = Color3.fromRGB(39,30,55), track = Color3.fromRGB(80,65,101)},
+    {name = "Emerald", background = Color3.fromRGB(15,30,27), button = Color3.fromRGB(34,54,49), on = Color3.fromRGB(20,105,73), accent = Color3.fromRGB(85,235,135), title = Color3.fromRGB(122,241,163), holder = Color3.fromRGB(25,43,38), track = Color3.fromRGB(58,85,75)},
+    {name = "Amber", background = Color3.fromRGB(33,25,17), button = Color3.fromRGB(61,49,35), on = Color3.fromRGB(139,85,25), accent = Color3.fromRGB(255,177,70), title = Color3.fromRGB(255,208,130), holder = Color3.fromRGB(44,34,25), track = Color3.fromRGB(90,72,48)},
+    {name = "Mono", background = Color3.fromRGB(20,20,23), button = Color3.fromRGB(47,47,51), on = Color3.fromRGB(82,82,91), accent = Color3.fromRGB(220,220,228), title = Color3.fromRGB(240,240,245), holder = Color3.fromRGB(34,34,39), track = Color3.fromRGB(75,75,82)}
+}
+local function normalizedHex(value, fallback)
+    if type(value) ~= "string" then return fallback end
+    value = value:gsub("^#", ""):upper()
+    if #value ~= 6 or not value:match("^%x%x%x%x%x%x$") then return fallback end
+    return value
+end
+local function hexColor(value)
+    return Color3.fromRGB(tonumber(value:sub(1,2),16), tonumber(value:sub(3,4),16), tonumber(value:sub(5,6),16))
+end
+themes[7] = {name = "Custom"}
+local function theme()
+    if settings.Theme ~= 7 then return themes[settings.Theme] or themes[1] end
+    local key = settings.CustomBackground .. settings.CustomButton .. settings.CustomAccent
+    if v44.customKey ~= key then
+        local bg, btn, accent = hexColor(settings.CustomBackground), hexColor(settings.CustomButton), hexColor(settings.CustomAccent)
+        v44.customTheme = {name = "Custom", background = bg, button = btn, accent = accent,
+            on = btn:Lerp(accent, 0.55), title = accent, holder = bg:Lerp(btn, 0.7), track = btn:Lerp(Color3.new(1,1,1), 0.2)}
+        v44.customKey = key
+    end
+    return v44.customTheme
+end
+
+local function normalizedPreferences(source)
+    local out = {}
+    for _, key in ipairs(preferenceKeys) do
+        local value
+        if type(source) == "table" then value = source[key] end
+        if type(value) ~= type(defaults[key]) or (type(value) == "number" and (value ~= value or math.abs(value) == math.huge)) then
+            value = defaults[key]
+        end
+        out[key] = value
+    end
+    out.CameraFOV = clamp(math.floor(out.CameraFOV), 50, 120)
+    out.FOV = clamp(out.FOV, 50, 700)
+    out.FOVColor = clamp(math.floor(out.FOVColor), 1, 6)
+    out.CrosshairColor = clamp(math.floor(out.CrosshairColor), 1, 6)
+    out.CrosshairSize = clamp(out.CrosshairSize, 4, 24)
+    out.MenuOpacity = clamp(out.MenuOpacity, 40, 100)
+    out.Theme = clamp(math.floor(out.Theme), 1, #themes)
+    out.UIScale = clamp(math.floor(out.UIScale), 70, 130)
+    out.HUDScale = clamp(math.floor(out.HUDScale), 70, 150)
+    out.HUDCorner = clamp(math.floor(out.HUDCorner), 1, 4)
+    for _, key in ipairs({"CustomBackground", "CustomButton", "CustomAccent"}) do
+        out[key] = normalizedHex(out[key], defaults[key])
+    end
+    out.Favorites = out.Favorites:sub(1, 4000)
+    out.MenuWidth = clamp(math.floor(out.MenuWidth), 300, 760)
+    out.MenuHeight = clamp(math.floor(out.MenuHeight), 320, 900)
+    out.CrosshairShape = clamp(math.floor(out.CrosshairShape), 1, 5)
+    out.CrosshairThickness = clamp(math.floor(out.CrosshairThickness), 1, 6)
+    out.CrosshairGap = clamp(math.floor(out.CrosshairGap), 0, 18)
+    out.CrosshairOpacity = clamp(math.floor(out.CrosshairOpacity), 10, 100)
+    out.AlertFPS = clamp(math.floor(out.AlertFPS), 15, 120)
+    out.AlertPing = clamp(math.floor(out.AlertPing), 50, 400)
+    for key,range in pairs({ZoomDistance={1,50},CinemaSeconds={5,30},CinemaAngle={5,45},SceneBrightness={0,5},SceneHour={0,23},CCBr={-100,100},CCContrast={-100,100},CCSaturation={-100,100},InterfaceHz={5,60},FontStyle={1,4},FontScale={80,130},RGBSpeed={25,200},SoundVolume={0,100},AnimationSpeed={25,200}}) do
+        out[key]=clamp(math.floor(out[key]),range[1],range[2])
+    end
+    for _,key in ipairs({"HUDFPSX","HUDFPSY","HUDPingX","HUDPingY","HUDMemoryX","HUDMemoryY","HUDSessionX","HUDSessionY"}) do out[key]=clamp(math.floor(out[key]),0,100) end
+    for i=1,3 do
+        local key="CrosshairPreset"..i
+        local preset=v47.parsePreset(out[key]); out[key]=preset and v47.encodePreset(preset) or ""
+    end
+    if #out.SoundAsset>18 or not out.SoundAsset:match("^%d+$") then out.SoundAsset="" end
+    out.TabOrder=v47.normalizeOrder(out.TabOrder)
+    if out.Language ~= "ES" then out.Language = "EN" end
+    local used = {}
+    for _, key in ipairs(keyNames) do
+        if not validKeys[out[key]] or used[out[key]] then
+            -- Si el fichero tiene teclas invalidas/repetidas, restaura las tres.
+            for _, k in ipairs(keyNames) do out[k] = defaults[k] end
+            break
+        end
+        used[out[key]] = true
+    end
+    return out
+end
+local function applyPreferences(source)
+    for key, value in pairs(normalizedPreferences(source)) do settings[key] = value end
+end
+local function loadPreferences()
+    local source=_G.PrivateHubV47CombinedPreferences
+    if type(source)=="table" then applyPreferences(source); return end
+    source=_G.PrivateHubV47VisualPreferences or _G.PrivateHubV46VisualPreferences or _G.RivalsV45Preferences or _G.RivalsV44Preferences or _G.RivalsV43Preferences or _G.RivalsV4Preferences
+    if type(source)~="table" then source=_G.PrivateHubV47CombinedBackup or _G.PrivateHubV47VisualBackup end
+    if type(readfile) == "function" then
+        for _, filename in ipairs({prefsFile, "RivalsPrivateHubV45Prefs.json", "RivalsPrivateHubV44Prefs.json", "RivalsPrivateHubV43Prefs.json"}) do
+            if filename == prefsFile or type(source) ~= "table" then
+                local exists = true
+                if type(isfile) == "function" then
+                    local ok, result = pcall(isfile, filename)
+                    exists = ok and result == true
+                end
+                if exists then
+                    local ok, result = pcall(function() return HttpService:JSONDecode(readfile(filename)) end)
+                    if ok and type(result) == "table" then
+                        source = result
+                        record("Preferencias JSON cargadas: " .. filename)
+                        break
+                    elseif type(isfile) == "function" then
+                        record("JSON no valido: " .. filename, true)
+                    end
+                end
+            end
+        end
+    end
+    applyPreferences(source)
+end
+local function savePreferences()
+    local saved = normalizedPreferences(settings)
+    -- Keep the previous valid preference snapshot for session recovery.
+    if type(_G.PrivateHubV47CombinedPreferences)=="table" then
+        _G.PrivateHubV47CombinedPrevious=normalizedPreferences(_G.PrivateHubV47CombinedPreferences)
+    end
+    _G.PrivateHubV47CombinedPreferences = saved
+    v44.lastSaved = copyTable(saved)
+    if type(writefile) == "function" then
+        local ok, err = pcall(function()
+            writefile(prefsFile, HttpService:JSONEncode(saved))
+        end)
+        if ok then
+            record("Preferencias JSON guardadas")
+            return "Preferencias guardadas en JSON y en esta sesion."
+        end
+        record("No se pudo guardar JSON: " .. tostring(err), true)
+    end
+    record("Preferencias guardadas en memoria")
+    return "Preferencias guardadas en sesion; persistencia en disco no disponible."
+end
+loadPreferences()
+v44.lastSaved = normalizedPreferences(settings)
+
+-- NOCLIP: conservar y restaurar el estado original de las colisiones.
+
+local savedCollisions = {}
+local noclipCharacter = nil
+
+local function restoreCollisions()
+    for part, oldCanCollide in pairs(savedCollisions) do
+        if part and part.Parent then
+            pcall(function()
+                part.CanCollide = oldCanCollide
+            end)
+        end
+        savedCollisions[part] = nil
+    end
+    noclipCharacter = nil
+end
+
+-- SISTEMA DE OBJETIVOS
+
+local function validTarget(p)
+    if not p or p == me or p.Parent ~= Players then return false end
+
+    local c = p.Character
+    if not c then return false end
+
+    local h = c:FindFirstChildOfClass("Humanoid")
+    local head = c:FindFirstChild("Head")
+
+    return h ~= nil and h.Health > 0 and head ~= nil
+end
+
+local function nearestTarget()
+    camera = workspace.CurrentCamera
+    if not camera then return nil end
+
+    local center = camera.ViewportSize / 2
+    local best = nil
+    local bestDistance = settings.FOV
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if validTarget(p) then
+            local head = p.Character.Head
+            local pos, visible =
+                camera:WorldToViewportPoint(head.Position)
+
+            if visible then
+                local distance = (
+                    Vector2.new(pos.X, pos.Y) - center
+                ).Magnitude
+
+                if distance < bestDistance then
+                    best = p
+                    bestDistance = distance
+                end
+            end
+        end
+    end
+
+    return best
+end
+
+local function getTarget()
+    if settings.TargetLock then
+        return validTarget(selectedTarget)
+            and selectedTarget or nil
+    end
+
+    return nearestTarget()
+end
+
+-- GUI
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "Private Hub V4.7 Combined"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = me:WaitForChild("PlayerGui")
+if settings.LoadingScreen then
+    local overlay=Instance.new("TextLabel")
+    overlay.Name="V47Loading"
+    overlay.Size=UDim2.fromScale(1,1)
+    overlay.BackgroundColor3=Color3.fromRGB(18,18,27)
+    overlay.TextColor3=Color3.fromRGB(255,65,96)
+    overlay.Text="PRIVATE HUB V4.7\nLoading interface..."
+    overlay.Font=Enum.Font.GothamBold
+    overlay.TextSize=22
+    overlay.ZIndex=200
+    overlay.Parent=gui
+    v47.loading=overlay
+end
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(400, 460)
+frame.Position = UDim2.new(0.05, 0, 0.15, 0)
+frame.BackgroundColor3 = theme().background
+frame.Active = true
+frame.ZIndex = 2
+frame.Parent = gui
+
+Instance.new("UICorner", frame).CornerRadius =
+    UDim.new(0, 12)
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = theme().accent
+stroke.Thickness = 2
+stroke.Parent = frame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -82, 0, 45)
+title.Position = UDim2.fromOffset(6, 0)
+title.BackgroundTransparency = 1
+title.Text = "PRIVATE HUB V4.7 COMBINED"
+title.TextColor3 = theme().title
+title.Font = Enum.Font.GothamBold
+title.TextSize = 17
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.TextTruncate = Enum.TextTruncate.AtEnd
+title.Active = true
+title.ZIndex = 3
+title.Parent = frame
+
+-- Barra de pestanas y paginas desplazables.
+local tabNames = {"Home", "Main", "Visuals", "Stats", "Menu", "Settings", "Search", "Favorites"}
+local pages, tabButtons = {}, {}
+local tabBar = Instance.new("Frame")
+tabBar.Size = UDim2.new(1, -20, 0, 62)
+tabBar.Position = UDim2.fromOffset(10, 48)
+tabBar.BackgroundTransparency = 1
+tabBar.ZIndex = 3
+tabBar.Parent = frame
+
+local tabLayout = Instance.new("UIGridLayout")
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.FillDirectionMaxCells = 4
+tabLayout.CellSize = UDim2.new(0.25, -3, 0, 28)
+tabLayout.CellPadding = UDim2.fromOffset(4, 4)
+tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
+tabLayout.Parent = tabBar
+
+local selectedTab = "Home"
+local function selectTab(name)
+    if ui.closeDropdown then ui.closeDropdown() end
+    if ui.cancelKeyCapture then ui.cancelKeyCapture() end
+    selectedTab = name
+    for _, key in ipairs(tabNames) do
+        pages[key].Visible = key == name
+        tabButtons[key].BackgroundColor3 = key == name
+            and theme().on or theme().button
+    end
+    if v44.refreshLists and (name == "Search" or name == "Favorites") then v44.refreshLists() end
+    if v45.refreshDashboard then v45.refreshDashboard() end
+end
+
+for index, name in ipairs(tabNames) do
+    local page = Instance.new("ScrollingFrame")
+    page.Name = name .. "Page"
+    page.Size = UDim2.new(1, -20, 1, -138)
+    page.Position = UDim2.fromOffset(10, 122)
+    page.BackgroundTransparency = 1
+    page.BorderSizePixel = 0
+    page.ScrollBarThickness = 4
+    page.ScrollBarImageColor3 = theme().accent
+    page.ScrollingDirection = Enum.ScrollingDirection.Y
+    page.CanvasSize = UDim2.fromOffset(0, 0)
+    page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    page.ZIndex = 3
+    page.Visible = false
+    page.Parent = frame
+    pages[name] = page
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 6)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = page
+
+    local tab = Instance.new("TextButton")
+    tab.Name = name .. "Tab"
+    tab.Size = UDim2.new(1 / #tabNames, -4, 1, 0)
+    tab.LayoutOrder = index
+    tab.BackgroundColor3 = theme().button
+    tab.TextColor3 = Color3.new(1, 1, 1)
+    tab.Font = Enum.Font.GothamBold
+    tab.TextSize = 10
+    tab.Text = name
+    tab.ZIndex = 4
+    tab.Parent = tabBar
+    Instance.new("UICorner", tab).CornerRadius = UDim.new(0, 7)
+    tabButtons[name] = tab
+    local thisTab = name
+    table.insert(connections, tab.Activated:Connect(function()
+        if active then selectTab(thisTab) end
+    end))
+end
+selectTab("Home")
+local container = pages.Main
+local layoutOrder = 0
+function v44.registerControl(label, control, page)
+    local name = page.Name
+    if name == "SearchPage" or name == "FavoritesPage" then return end
+    local stable = label:gsub("^THEME:.*", "THEME")
+    local id = name .. ":" .. stable
+    table.insert(v44.catalog, {id = id, label = stable, page = name:sub(1,-5), control = control})
+end
+
+local buttons = {}
+local normalButtons = {}
+local themedParts = {}
+local function themePart(part, property, role)
+    part[property] = theme()[role]
+    table.insert(themedParts, {part = part, property = property, role = role})
+end
+local function styleToggle(name)
+    local b = buttons[name]
+    if not b then return end
+    b.Text = name .. (settings[name] and " : ON" or " : OFF")
+    b.BackgroundColor3 = settings[name] and theme().on or theme().button
+end
+
+local function button(text, callback)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -7, 0, 34)
+    layoutOrder = layoutOrder + 1
+    b.LayoutOrder = layoutOrder
+    b.BackgroundColor3 = theme().button
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 13
+    b.Text = text
+    b.ZIndex = 4
+    b.Parent = container
+
+    Instance.new("UICorner", b).CornerRadius =
+        UDim.new(0, 7)
+
+    table.insert(connections,
+        b.Activated:Connect(function()
+            if active then
+                local ok, err = pcall(callback, b)
+                if not ok then record("UI: " .. tostring(err), true) end
+            end
+        end)
+    )
+
+    table.insert(normalButtons, b)
+    v44.registerControl(text, b, container)
+    return b
+end
+
+local function toggle(name)
+    buttons[name] = button(name .. " : OFF", function(b)
+        if testMode or v45.safe then
+            if v44.notify then v44.notify(v45.safe and "Safe Mode: exit in Home first" or "Studio test mode active") end
+            record("Modo seguro/pruebas: funciones de juego desactivadas")
+            return
+        end
+        settings[name] = not settings[name]
+        if name == "ESP" and not settings.ESP then clearHighlights() end
+
+        if name == "NoClip" and not settings.NoClip then
+            restoreCollisions()
+        elseif name == "Fly" and not settings.Fly and stopFly then
+            stopFly()
+        elseif name == "Ragebot" and resetRagebot then
+            resetRagebot()
+        end
+
+        styleToggle(name)
+        record(name .. (settings[name] and " ON" or " OFF"))
+        if v44.notify then v44.notify(name .. (settings[name] and " ON" or " OFF")) end
+    end)
+end
+
+-- CIRCULO FOV (radio en pixeles)
+
+local fovCircle = Instance.new("Frame")
+fovCircle.Name = "FOVCircle"
+fovCircle.Parent = gui
+fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+fovCircle.Position = UDim2.fromScale(0.5, 0.5)
+fovCircle.Size = UDim2.fromOffset(settings.FOV * 2, settings.FOV * 2)
+fovCircle.BackgroundTransparency = 1
+fovCircle.BorderSizePixel = 0
+fovCircle.Visible = settings.ShowFOV and not v45.safe
+fovCircle.Active = false
+fovCircle.ZIndex = 1
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(1, 0)
+corner.Parent = fovCircle
+
+local fovStroke = Instance.new("UIStroke")
+fovStroke.Color = Color3.fromRGB(255, 255, 255)
+fovStroke.Thickness = 1.5
+fovStroke.Transparency = 0.2
+fovStroke.Parent = fovCircle
+
+-- MINIMIZAR Y CERRAR MENU
+
+-- Boton minimizar
+local minimizar = Instance.new("TextButton")
+minimizar.Name = "Minimizar"
+minimizar.Parent = frame
+minimizar.Size = UDim2.new(0, 30, 0, 25)
+minimizar.Position = UDim2.new(1, -70, 0, 5)
+minimizar.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+minimizar.TextColor3 = Color3.fromRGB(255, 255, 255)
+minimizar.Text = "-"
+minimizar.TextSize = 18
+minimizar.ZIndex = 100
+
+-- Boton cerrar
+local cerrar = Instance.new("TextButton")
+cerrar.Name = "Cerrar"
+cerrar.Parent = frame
+cerrar.Size = UDim2.new(0, 30, 0, 25)
+cerrar.Position = UDim2.new(1, -35, 0, 5)
+cerrar.BackgroundColor3 = Color3.fromRGB(180, 40, 40)
+cerrar.TextColor3 = Color3.fromRGB(255, 255, 255)
+cerrar.Text = "X"
+cerrar.TextSize = 18
+cerrar.ZIndex = 100
+
+-- Ocultar solo la ventana, no el ScreenGui ni el circulo.
+table.insert(connections, minimizar.Activated:Connect(function()
+    if active then
+        if ui.closeDropdown then ui.closeDropdown() end
+        if ui.cancelKeyCapture then ui.cancelKeyCapture() end
+        frame.Visible = false
+    end
+end))
+
+-- Atajos configurables: no se activan al escribir ni durante la captura.
+table.insert(connections, UIS.InputBegan:Connect(function(input, processed)
+    if not active or UIS:GetFocusedTextBox() then return end
+    if ui.captureKey and input.UserInputType == Enum.UserInputType.Keyboard then
+        ui.captureKey(input.KeyCode.Name)
+        return
+    end
+    if processed then return end
+    local key = input.KeyCode.Name
+    if key == settings.MenuKey then
+        frame.Visible = true
+    elseif key == settings.ManualKey and requestRagebot and not testMode and not v45.safe then
+        requestRagebot("manual")
+    elseif key == settings.CloseKey and cleanup then
+        cleanup()
+    end
+end))
+
+-- Usar la misma limpieza para cerrar la interfaz y sus eventos.
+table.insert(connections, cerrar.Activated:Connect(function()
+    if cleanup then
+        cleanup()
+    end
+end))
+
+toggle("Aimbot")
+toggle("ESP")
+toggle("TargetLock")
+toggle("Fly")
+toggle("Aimbot V2")
+toggle("NoClip")
+toggle("Ragebot")
+
+-- SELECTORES DESPLEGABLES INDEPENDIENTES
+-- El selector original conserva la semantica de TARGET y TargetLock.
+-- AUTO y NONE son estados distintos en Ragebot; CLEAR nunca activa AUTO.
+local targetButton, rageTargetButton
+local openedDropdown
+local dropdowns = {}
+local function closeDropdown()
+    if not openedDropdown then return end
+    local dd = openedDropdown
+    openedDropdown = nil
+    for _, conn in ipairs(dd.optionConnections) do conn:Disconnect() end
+    clearTable(dd.optionConnections)
+    for _, child in ipairs(dd.list:GetChildren()) do
+        if child:IsA("TextButton") then child:Destroy() end
+    end
+    dd.list.Visible = false
+end
+ui.closeDropdown = closeDropdown
+
+local function createDropdown(label, options, onSelect)
+    local dd = {optionConnections = {}, options = options, onSelect = onSelect}
+    local function open()
+        if openedDropdown == dd then closeDropdown(); return end
+        closeDropdown()
+        local items = dd.options()
+        openedDropdown = dd
+        dd.list.Size = UDim2.new(1, -7, 0, math.min(190, #items * 31 + 4))
+        dd.list.Visible = true
+        dd.list.CanvasPosition = Vector2.zero
+        for i, option in ipairs(items) do
+            local choice = option
+            local item = Instance.new("TextButton")
+            item.Size = UDim2.new(1, -5, 0, 27)
+            item.LayoutOrder = i
+            item.BackgroundColor3 = theme().button
+            item.TextColor3 = Color3.new(1, 1, 1)
+            item.Font = Enum.Font.Gotham
+            item.TextSize = 12
+            item.TextTruncate = Enum.TextTruncate.AtEnd
+            item.Text = choice.label
+            item.ZIndex = 5
+            item.Parent = dd.list
+            Instance.new("UICorner", item).CornerRadius = UDim.new(0, 5)
+            table.insert(dd.optionConnections, item.Activated:Connect(function()
+                if not active or openedDropdown ~= dd then return end
+                closeDropdown()
+                local ok, err = pcall(dd.onSelect, choice)
+                if not ok then record("Selector: " .. tostring(err), true) end
+            end))
+        end
+    end
+    dd.control = button(label, open)
+    dd.control.TextTruncate = Enum.TextTruncate.AtEnd
+    local list = Instance.new("ScrollingFrame")
+    list.Name = "PlayerDropdown"
+    layoutOrder = layoutOrder + 1
+    list.LayoutOrder = layoutOrder
+    list.Size = UDim2.new(1, -7, 0, 100)
+    list.CanvasSize = UDim2.fromOffset(0, 0)
+    list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    list.ScrollingDirection = Enum.ScrollingDirection.Y
+    list.BackgroundColor3 = theme().holder
+    list.ScrollBarImageColor3 = theme().accent
+    list.ScrollBarThickness = 5
+    list.BorderSizePixel = 0
+    list.ZIndex = 5
+    list.Visible = false
+    list.Parent = container
+    Instance.new("UICorner", list).CornerRadius = UDim.new(0, 7)
+    local layout = Instance.new("UIListLayout")
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Padding = UDim.new(0, 4)
+    layout.Parent = list
+    dd.list = list
+    table.insert(dropdowns, dd)
+    return dd.control
+end
+
+local function playerOptions(includeNone)
+    local options = {{label = "AUTO", mode = "AUTO"}}
+    if includeNone then table.insert(options, 1, {label = "NONE", mode = "NONE"}) end
+    local list = Players:GetPlayers()
+    table.sort(list, function(a, b) return a.Name:lower() < b.Name:lower() end)
+    for _, p in ipairs(list) do
+        if p ~= me then
+            table.insert(options, {label = p.DisplayName .. " (@" .. p.Name .. ")", player = p, mode = "PLAYER"})
+        end
+    end
+    return options
+end
+
+local function setOriginalTarget(player)
+    if player and (player.Parent ~= Players or player == me) then
+        record("TARGET: jugador no disponible")
+        return
+    end
+    selectedTarget = player
+    settings.TargetLock = player ~= nil and not testMode and not v45.safe
+    targetButton.Text = player and ("TARGET: " .. player.DisplayName) or "TARGET: AUTO"
+    styleToggle("TargetLock")
+end
+
+targetButton = createDropdown("TARGET: AUTO", function() return playerOptions(false) end, function(choice)
+    setOriginalTarget(choice.player)
+end)
+button("CLEAR TARGET", function()
+    closeDropdown()
+    setOriginalTarget(nil)
+end)
+
+local function setRageTarget(player, mode)
+    mode = mode or (player and "PLAYER" or "NONE")
+    if player and (player.Parent ~= Players or player == me) then
+        record("RAGEBOT TARGET: jugador no disponible")
+        return
+    end
+    if mode ~= "PLAYER" then player = nil end
+    local changed = selectedRageTarget ~= player or rageTargetMode ~= mode
+    selectedRageTarget = player
+    rageTargetMode = mode
+    if changed then rageTargetRevision = rageTargetRevision + 1 end
+    rageTargetButton.Text = player and ("RAGEBOT TARGET: " .. player.Name) or ("RAGEBOT TARGET: " .. mode)
+    if changed and resetRagebot then resetRagebot() end
+end
+
+rageTargetButton = createDropdown("RAGEBOT TARGET: NONE", function() return playerOptions(true) end, function(choice)
+    setRageTarget(choice.player, choice.mode)
+end)
+button("CLEAR RAGEBOT TARGET", function()
+    closeDropdown()
+    setRageTarget(nil, "NONE")
+end)
+
+table.insert(connections, Players.PlayerRemoving:Connect(function(player)
+    closeDropdown()
+    if player == selectedRageTarget then
+        setRageTarget(nil, "NONE")
+        record("Ragebot: objetivo salio; seleccion borrada")
+    end
+    if player == selectedTarget then targetButton.Text = "TARGET: LEFT" end
+    if highlights[player] then
+        highlights[player]:Destroy()
+        highlights[player] = nil
+    end
+end))
+table.insert(connections, Players.PlayerAdded:Connect(closeDropdown))
+
+local speedButton
+
+speedButton = button("FLY SPEED: 80", function()
+    settings.FlySpeed = settings.FlySpeed + 20
+
+    if settings.FlySpeed > 300 then
+        settings.FlySpeed = 20
+    end
+
+    speedButton.Text =
+        "FLY SPEED: " .. settings.FlySpeed
+end)
+
+-- VISUALS, STATS, MENU Y SETTINGS
+
+local palette = {
+    {"White", Color3.fromRGB(255, 255, 255)},
+    {"Red", Color3.fromRGB(255, 65, 95)},
+    {"Green", Color3.fromRGB(85, 235, 135)},
+    {"Blue", Color3.fromRGB(85, 165, 255)},
+    {"Purple", Color3.fromRGB(185, 110, 255)},
+    {"Yellow", Color3.fromRGB(255, 220, 90)}
+}
+local crosshair = Instance.new("Frame")
+crosshair.Name = "Crosshair"
+crosshair.AnchorPoint = Vector2.new(0.5, 0.5)
+crosshair.Position = UDim2.fromScale(0.5, 0.5)
+crosshair.Size = UDim2.fromOffset(0, 0)
+crosshair.BackgroundTransparency = 1
+crosshair.ZIndex = 1
+crosshair.Parent = gui
+
+local crossLines = {}
+for i = 1, 4 do
+    local line = Instance.new("Frame")
+    line.BorderSizePixel = 0
+    line.AnchorPoint = Vector2.new(0.5, 0.5)
+    line.ZIndex = 1
+    line.Parent = crosshair
+    crossLines[i] = line
+end
+
+-- A camera setting only: no continuous overrides of the experience's camera.
+function v46.syncCamera()
+    local current = workspace.CurrentCamera
+    local enabled = settings.CustomCameraFOV and RunService:IsStudio() and not v45.safe and not testMode
+    if v46.camera and (not enabled or current ~= v46.camera) then
+        local old, original, last = v46.camera, v46.original, v46.last
+        pcall(function() if last and old.FieldOfView == last then old.FieldOfView = original end end)
+        v46.camera, v46.original, v46.last = nil, nil, nil
+    end
+    if not enabled or not current then return end
+    if v46.camera ~= current then
+        v46.camera, v46.original = current, current.FieldOfView
+    end
+    local value = settings.CameraFOV
+    if v46.last ~= value then
+        local ok, err = pcall(function() current.FieldOfView = value end)
+        if ok then v46.last = value else record("Camera FOV: " .. tostring(err), true) end
+    end
+end
+local function applyVisuals()
+    fovCircle.Visible = settings.ShowFOV and not v45.safe
+    fovCircle.Size = UDim2.fromOffset(settings.FOV * 2, settings.FOV * 2)
+    fovStroke.Color = palette[settings.FOVColor][2]
+    crosshair.Visible = settings.Crosshair and not v45.safe
+    local length = settings.CrosshairSize
+    local offset = length / 2 + settings.CrosshairGap
+    for i, line in ipairs(crossLines) do
+        line.BackgroundColor3 = palette[settings.CrosshairColor][2]
+        line.BackgroundTransparency = 1 - settings.CrosshairOpacity / 100
+        line.Visible = settings.CrosshairShape == 1 or (settings.CrosshairShape == 4 and i ~= 3)
+        if i <= 2 then
+            line.Size = UDim2.fromOffset(length, settings.CrosshairThickness)
+            line.Position = UDim2.fromOffset(i == 1 and -offset or offset, 0)
+        else
+            line.Size = UDim2.fromOffset(settings.CrosshairThickness, length)
+            line.Position = UDim2.fromOffset(0, i == 3 and -offset or offset)
+        end
+    end
+    if v45.applyCrosshair then v45.applyCrosshair() end
+    if v47.applyScene then v47.applyScene() end
+    frame.BackgroundTransparency = 1 - settings.MenuOpacity / 100
+    if not settings.RGBMenu or settings.PerformanceMode then stroke.Color = theme().accent end
+end
+
+local refreshers = {}
+local function refreshControls()
+    applyVisuals()
+    for _, refresh in ipairs(refreshers) do refresh() end
+    if v45.observe then v45.observe(false) end
+end
+local function applyTheme()
+    local colors = theme()
+    frame.BackgroundColor3 = colors.background
+    title.TextColor3 = colors.title
+    if not settings.RGBMenu or settings.PerformanceMode then stroke.Color = colors.accent end
+    for _, b in ipairs(normalButtons) do b.BackgroundColor3 = colors.button end
+    for _, name in ipairs(tabNames) do
+        tabButtons[name].BackgroundColor3 = name == selectedTab and colors.on or colors.button
+        pages[name].ScrollBarImageColor3 = colors.accent
+    end
+    for _, binding in ipairs(themedParts) do binding.part[binding.property] = colors[binding.role] end
+    for _, dd in ipairs(dropdowns) do
+        dd.list.BackgroundColor3 = colors.holder
+        dd.list.ScrollBarImageColor3 = colors.accent
+    end
+    for name in pairs(buttons) do styleToggle(name) end
+    refreshControls()
+end
+
+local function info(text, height)
+    local label = Instance.new("TextLabel")
+    layoutOrder = layoutOrder + 1
+    label.LayoutOrder = layoutOrder
+    label.Size = UDim2.new(1, -7, 0, height or 34)
+    label.BackgroundTransparency = 1
+    label.TextColor3 = Color3.fromRGB(205, 205, 220)
+    label.Font = Enum.Font.Gotham
+    label.TextSize = 13
+    label.TextWrapped = true
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Text = text
+    label.ZIndex = 4
+    label.Parent = container
+    return label
+end
+
+rageStatusLabel = info("Ragebot: OFF. Equipa Knife manualmente.", 55)
+local rageHelp = info("", 68)
+table.insert(refreshers, function()
+    rageHelp.Text = "Ragebot: elige jugador o AUTO expresamente. NONE no ataca. " .. settings.ManualKey .. ": prueba manual. No combinar con Fly."
+end)
+
+local function visualToggle(key, label)
+    local control
+    local function refresh()
+        control.Text = label .. (settings[key] and " : ON" or " : OFF")
+        control.BackgroundColor3 = settings[key]
+            and theme().on or theme().button
+    end
+    control = button(label, function()
+        settings[key] = not settings[key]
+        refreshControls()
+        if v44.notify then v44.notify(label .. (settings[key] and " ON" or " OFF")) end
+        -- Persist the explicit decision to turn autosave off once; later changes stay manual.
+        if key == "AutoSave" and not settings.AutoSave then savePreferences() end
+    end)
+    table.insert(refreshers, refresh)
+    return control
+end
+
+local function colorButton(key, label)
+    local control
+    control = button(label, function()
+        settings[key] = settings[key] % #palette + 1
+        refreshControls()
+    end)
+    table.insert(refreshers, function()
+        control.Text = label .. ": " .. palette[settings[key]][1]
+        control.TextColor3 = palette[settings[key]][2]
+    end)
+end
+
+-- Controles deslizantes: raton o toque, con un solo arrastre activo.
+local activeSlider = nil
+local sliderTouch = nil
+local function slider(key, label, minValue, maxValue, step, suffix)
+    local holder = Instance.new("Frame")
+    layoutOrder = layoutOrder + 1
+    holder.LayoutOrder = layoutOrder
+    holder.Size = UDim2.new(1, -7, 0, 57)
+    themePart(holder, "BackgroundColor3", "holder")
+    holder.ZIndex = 4
+    holder.Parent = container
+    v44.registerControl(label, holder, container)
+    Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 7)
+
+    local valueLabel = Instance.new("TextLabel")
+    valueLabel.Size = UDim2.new(1, -20, 0, 25)
+    valueLabel.Position = UDim2.fromOffset(10, 3)
+    valueLabel.BackgroundTransparency = 1
+    valueLabel.TextColor3 = Color3.new(1, 1, 1)
+    valueLabel.Font = Enum.Font.GothamBold
+    valueLabel.TextSize = 12
+    valueLabel.TextXAlignment = Enum.TextXAlignment.Left
+    valueLabel.ZIndex = 5
+    valueLabel.Parent = holder
+
+    local hit = Instance.new("TextButton")
+    hit.Size = UDim2.new(1, -24, 0, 24)
+    hit.Position = UDim2.fromOffset(12, 27)
+    hit.BackgroundTransparency = 1
+    hit.Text = ""
+    hit.AutoButtonColor = false
+    hit.ZIndex = 5
+    hit.Parent = holder
+
+    local track = Instance.new("Frame")
+    track.Size = UDim2.new(1, 0, 0, 6)
+    track.Position = UDim2.new(0, 0, 0.5, -3)
+    themePart(track, "BackgroundColor3", "track")
+    track.BorderSizePixel = 0
+    track.ZIndex = 6
+    track.Parent = hit
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+    local fill = Instance.new("Frame")
+    themePart(fill, "BackgroundColor3", "accent")
+    fill.BorderSizePixel = 0
+    fill.ZIndex = 7
+    fill.Parent = track
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.fromOffset(14, 14)
+    knob.AnchorPoint = Vector2.new(0.5, 0.5)
+    knob.BackgroundColor3 = Color3.new(1, 1, 1)
+    knob.BorderSizePixel = 0
+    knob.ZIndex = 8
+    knob.Parent = track
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+    local function refresh()
+        local alpha = clamp((settings[key] - minValue) / (maxValue - minValue), 0, 1)
+        fill.Size = UDim2.fromScale(alpha, 1)
+        knob.Position = UDim2.fromScale(alpha, 0.5)
+        local displayLabel = v45.sliderLabel and v45.sliderLabel(label) or label
+        valueLabel.Text = displayLabel .. ": " .. tostring(settings[key]) .. (suffix or "")
+    end
+    table.insert(refreshers, refresh)
+
+    local function setFromX(x)
+        local width = track.AbsoluteSize.X
+        if width <= 0 then return end
+        local alpha = clamp((x - track.AbsolutePosition.X) / width, 0, 1)
+        local value = minValue + math.floor(alpha * (maxValue - minValue) / step + 0.5) * step
+        settings[key] = clamp(value, minValue, maxValue)
+        refreshControls()
+    end
+
+    table.insert(connections, hit.InputBegan:Connect(function(input)
+        if not active then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            activeSlider = setFromX
+            sliderTouch = input.UserInputType == Enum.UserInputType.Touch and input or nil
+            setFromX(input.Position.X)
+        end
+    end))
+end
+
+table.insert(connections, UIS.InputChanged:Connect(function(input)
+    if not active or not activeSlider then return end
+    if (sliderTouch and input == sliderTouch) or (not sliderTouch and input.UserInputType == Enum.UserInputType.MouseMovement) then
+        activeSlider(input.Position.X)
+    end
+end))
+table.insert(connections, UIS.InputEnded:Connect(function(input)
+    if (sliderTouch and input == sliderTouch) or (not sliderTouch and input.UserInputType == Enum.UserInputType.MouseButton1) then
+        activeSlider = nil
+        sliderTouch = nil
+    end
+end))
+
+container = pages.Main
+info("CAMERA SETTINGS", 24)
+info("Native camera settings for your own Roblox experience. Camera scripts may override the value.", 65)
+buttons.CustomCameraFOV = button("Custom Camera FOV : OFF", function()
+    if not RunService:IsStudio() or v45.safe or testMode then
+        record("Camera: use Studio play test and exit Safe Mode and Test Mode first")
+        if v44.notify then v44.notify("Camera: exit Safe Mode first") end
+        return
+    end
+    settings.CustomCameraFOV = not settings.CustomCameraFOV
+    styleToggle("CustomCameraFOV")
+    v46.syncCamera()
+end)
+local function refreshCameraButton()
+    local control = buttons.CustomCameraFOV
+    control.Text = "Custom Camera FOV : " .. (settings.CustomCameraFOV and "ON" or "OFF")
+end
+table.insert(refreshers, refreshCameraButton)
+slider("CameraFOV", "Camera FOV value", 50, 120, 1, " deg")
+button("RESET CAMERA FOV", function()
+    settings.CustomCameraFOV = false
+    settings.CameraFOV = defaults.CameraFOV
+    styleToggle("CustomCameraFOV")
+    refreshControls()
+end)
+table.insert(connections, workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+    if active then v46.syncCamera() end
+end))
+container = pages.Visuals
+visualToggle("ShowFOV", "Show FOV")
+slider("FOV", "FOV radius", 50, 700, 25, " px")
+colorButton("FOVColor", "FOV Color")
+visualToggle("Crosshair", "Crosshair")
+slider("CrosshairSize", "Crosshair size", 4, 24, 2, " px")
+colorButton("CrosshairColor", "Crosshair Color")
+
+container = pages.Stats
+info("PERFORMANCE", 24)
+local fpsLabel = info("FPS: --", 38)
+local pingLabel = info("Ping: --", 38)
+info("FPS: promedio local de renderizado. Ping: estadistica de red si Roblox la facilita.", 64)
+info("DIAGNOSTICS", 24)
+local diagLabel = info("Estado: iniciando", 88)
+local logLabel = info("Sin eventos", 170)
+local function refreshDiagnostics()
+    local enabled = 0
+    for name in pairs(buttons) do if settings[name] then enabled = enabled + 1 end end
+    local disk = type(readfile) == "function" and type(writefile) == "function"
+    diagLabel.Text = string.format("Funciones activas: %d | Errores: %d\nConexiones: %d | JSON: %s\nModo de pruebas: %s | Ragebot: %s", enabled, diagnostics.errors, #connections, disk and "API disponible" or "no disponible", testMode and "ON" or "OFF", rageTargetMode)
+    local entries = {}
+    for i = #v44.log, 1, -1 do
+        local item = v44.log[i]
+        if not v44.errorsOnly or item.isError then
+            table.insert(entries, string.format("%s [%s] %s%s", item.time, item.isError and "ERR" or "INFO", item.message, item.count > 1 and (" x" .. item.count) or ""))
+        end
+    end
+    local pageCount = math.max(1, math.ceil(#entries / 8))
+    v44.logPage = clamp(v44.logPage, 1, pageCount)
+    local lines = {string.format("LOG %d/%d | %d eventos | %s", v44.logPage, pageCount, #entries, v44.errorsOnly and "ERR" or "ALL")}
+    for i = (v44.logPage-1)*8+1, math.min(v44.logPage*8, #entries) do table.insert(lines, entries[i]) end
+    logLabel.Text = table.concat(lines, "\n")
+    logLabel.Size = UDim2.new(1, -7, 0, math.max(48, #lines * 64))
+end
+button("REFRESH DIAGNOSTICS", refreshDiagnostics)
+button("CLEAR LOG", function()
+    clearTable(diagnostics.entries)
+    clearTable(v44.log)
+    v44.logPage = 1
+    diagnostics.errors = 0
+    diagnostics.last = "Log borrado"
+    refreshDiagnostics()
+end)
+
+button("LOG: OLDER", function() v44.logPage = v44.logPage + 1; refreshDiagnostics() end)
+button("LOG: NEWER", function() v44.logPage = math.max(1, v44.logPage - 1); refreshDiagnostics() end)
+button("LOG: ALL / ERRORS", function() v44.errorsOnly = not v44.errorsOnly; v44.logPage = 1; refreshDiagnostics() end)
+local fpsFrames, fpsElapsed, statElapsed, rgbElapsed, rgbUpdate = 0, 0, 0, 0, 0
+local function readPing()
+    local ok, value = pcall(function()
+        return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+    end)
+    if ok and type(value) == "number" and value >= 0 then
+        return string.format("Ping: %.0f ms", value)
+    end
+    return "Ping: no disponible"
+end
+
+table.insert(connections, RunService.RenderStepped:Connect(function(dt)
+    if not active then return end
+    fpsFrames = fpsFrames + 1
+    fpsElapsed = fpsElapsed + dt
+    statElapsed = statElapsed + dt
+    if fpsElapsed >= 0.5 then
+        local fps = fpsFrames / fpsElapsed
+        v44.lastFps = fps
+        v44.totalFrames = v44.totalFrames + fpsFrames
+        v44.totalTime = v44.totalTime + fpsElapsed
+        v44.sampleMin = math.min(v44.sampleMin or fps, fps)
+        v44.sampleMax = math.max(v44.sampleMax or fps, fps)
+        table.insert(v44.sampleHistory, fps)
+        if #v44.sampleHistory > 48 then table.remove(v44.sampleHistory, 1) end
+        fpsElapsed, fpsFrames = 0, 0
+        if frame.Visible and selectedTab == "Stats" and not settings.PerformanceMode then
+            fpsLabel.Text = string.format("FPS: %.0f", fps)
+            if v44.drawGraph then v44.drawGraph() end
+        end
+    end
+    if statElapsed >= (settings.PerformanceMode and 2 or 1) then
+        statElapsed = 0
+        -- Una muestra de red por intervalo para el informe y las alertas.
+        if active then
+            v44.lastPing = readPing()
+            local ok, memory = pcall(function() return Stats:GetTotalMemoryUsageMb() end)
+            v44.lastMemory = ok and type(memory) == "number" and string.format("Memory: %.0f MB", memory) or "Memory: no disponible"
+        end
+        if frame.Visible and selectedTab == "Stats" then
+            if v44.lastFps then fpsLabel.Text = string.format("FPS: %.0f", v44.lastFps) end
+            pingLabel.Text = v44.lastPing
+            refreshDiagnostics()
+            if v44.drawGraph then v44.drawGraph() end
+        end
+        if v44.refreshHUD then v44.refreshHUD() end
+        if v44.autoSave then v44.autoSave() end
+        if v45.tick then v45.tick() end
+        if v47.sample then v47.sample() end
+    end
+    if settings.RGBMenu and not settings.PerformanceMode and frame.Visible then
+        rgbElapsed = (rgbElapsed + dt * 0.2) % 1
+        rgbUpdate = rgbUpdate + dt
+        if rgbUpdate >= 1/settings.InterfaceHz then
+            rgbUpdate = 0
+            stroke.Color = Color3.fromHSV(rgbElapsed, 0.85, 1)
+        end
+    end
+    if v47.animate then v47.animate(dt) end
+end))
+
+container = pages.Menu
+visualToggle("RGBMenu", "RGB Border")
+slider("MenuOpacity", "Menu opacity", 40, 100, 5, "%")
+local themeButton = button("THEME: " .. theme().name, function()
+    settings.Theme = settings.Theme % #themes + 1
+    applyTheme()
+end)
+table.insert(refreshers, function() themeButton.Text = "THEME: " .. theme().name end)
+local menuHelp = info("", 60)
+table.insert(refreshers, function()
+    menuHelp.Text = settings.MenuKey .. ": mostrar menu. " .. settings.CloseKey .. ": cerrar completamente. " .. settings.ManualKey .. ": Ragebot manual (si esta activado)."
+end)
+button("MINIMIZE", function()
+    closeDropdown()
+    if ui.cancelKeyCapture then ui.cancelKeyCapture() end
+    frame.Visible = false
+end)
+
+container = pages.Settings
+local statusLabel
+button("SAVE VISUAL SETTINGS", function()
+    statusLabel.Text = savePreferences()
+end)
+local function disableGameFunctions()
+    for name in pairs(buttons) do
+        settings[name] = false
+        styleToggle(name)
+    end
+    if v46.syncCamera then v46.syncCamera() end
+    if v47.stopScene then v47.stopScene() end
+    closeDropdown()
+    setOriginalTarget(nil)
+    setRageTarget(nil, "NONE")
+    if resetRagebot then resetRagebot() end
+    restoreCollisions()
+    if stopFly then stopFly() end
+    clearHighlights()
+end
+button("RESET SETTINGS", function()
+    if ui.cancelKeyCapture then ui.cancelKeyCapture() end
+    disableGameFunctions()
+    testMode = false
+    if ui.resetTestStatus then ui.resetTestStatus() end
+    for key, value in pairs(defaults) do settings[key] = value end
+    speedButton.Text = "FLY SPEED: " .. settings.FlySpeed
+    -- Sobrescribir JSON con valores iniciales impide recuperar datos antiguos.
+    statusLabel.Text = "Configuracion inicial restaurada. " .. savePreferences()
+    applyTheme()
+end)
+button("CLOSE EVERYTHING", function() if cleanup then cleanup() end end)
+statusLabel = info("Guarda preferencias visuales y atajos; nunca activa funciones de juego al cargar. JSON depende de la API local disponible.", 90)
+
+info("KEYBINDS", 26)
+local keyControls = {}
+local capturedKey = nil
+local keyStatus = nil
+local keyLabels = {MenuKey = "SHOW MENU", ManualKey = "RAGEBOT MANUAL", CloseKey = "CLOSE EVERYTHING"}
+local function refreshKeyControls()
+    for _, key in ipairs(keyNames) do
+        local control = keyControls[key]
+        if control then
+            control.Text = keyLabels[key] .. ": " .. (capturedKey == key and "PRESS KEY..." or settings[key])
+            control.BackgroundColor3 = capturedKey == key and theme().on or theme().button
+        end
+    end
+end
+ui.cancelKeyCapture = function()
+    capturedKey = nil
+    ui.captureKey = nil
+    refreshKeyControls()
+end
+for _, key in ipairs(keyNames) do
+    local thisKey = key
+    keyControls[thisKey] = button(keyLabels[thisKey], function()
+        capturedKey = thisKey
+        keyStatus.Text = "Pulsa una tecla permitida. Escape cancela."
+        ui.captureKey = function(name)
+            if name == "Escape" then
+                ui.cancelKeyCapture()
+                keyStatus.Text = "Cambio cancelado."
+                return
+            end
+            if not validKeys[name] then
+                keyStatus.Text = "Tecla no permitida. Usa F1-F12, teclas de navegacion o letras libres."
+                return
+            end
+            for _, other in ipairs(keyNames) do
+                if other ~= thisKey and settings[other] == name then
+                    keyStatus.Text = "Tecla ya asignada a " .. keyLabels[other] .. "."
+                    return
+                end
+            end
+            settings[thisKey] = name
+            ui.cancelKeyCapture()
+            keyStatus.Text = "Atajo cambiado. Auto Save o Save Visual Settings conserva los cambios."
+            refreshControls()
+            record("Atajo actualizado: " .. thisKey .. " = " .. name)
+        end
+        refreshKeyControls()
+    end)
+end
+button("RESET KEYBINDS", function()
+    ui.cancelKeyCapture()
+    for _, key in ipairs(keyNames) do settings[key] = defaults[key] end
+    keyStatus.Text = "Atajos originales restaurados."
+    refreshControls()
+end)
+keyStatus = info("Selecciona un atajo para cambiarlo. Guardar conserva los cambios.", 65)
+table.insert(refreshers, refreshKeyControls)
+
+-- Modo de prueba sin teletransporte, clics ni acciones de combate.
+-- Solo se permite activar en Roblox Studio; nunca se persiste.
+info("TEST MODE (STUDIO ONLY)", 26)
+local testStatus
+local testButton
+local function refreshTest()
+    testButton.Text = "TEST MODE: " .. (testMode and "ON" or "OFF")
+    testButton.BackgroundColor3 = testMode and theme().on or theme().button
+end
+testButton = button("TEST MODE: OFF", function()
+    if not RunService:IsStudio() then
+        testStatus.Text = "Solo disponible en Roblox Studio. No ejecuta pruebas en partidas publicas o privadas de RIVALS."
+        record("Test Mode no disponible fuera de Studio")
+        return
+    end
+    testMode = not testMode
+    -- Tanto al entrar como al salir, deja todas las funciones apagadas.
+    disableGameFunctions()
+    refreshControls()
+    refreshTest()
+    testStatus.Text = testMode and "Modo seguro: funciones de juego apagadas. Puedes probar la interfaz." or "Modo de pruebas desactivado."
+end)
+table.insert(refreshers, refreshTest)
+button("RUN UI SELF-TEST", function()
+    if not testMode or not RunService:IsStudio() then
+        testStatus.Text = "Activa TEST MODE en Studio primero."
+        return
+    end
+    local passed, total, failures = 0, 0, {}
+    local function check(name, fn)
+        total = total + 1
+        local ok, result = pcall(fn)
+        if ok and result then passed = passed + 1 else table.insert(failures, name) end
+    end
+    check("Pestanas", function()
+        for _, name in ipairs(tabNames) do if not pages[name] or not tabButtons[name] then return false end end
+        return true
+    end)
+    check("Selectores separados", function()
+        return targetButton ~= rageTargetButton and #dropdowns == 2
+    end)
+    check("Sin acciones de juego", function()
+        -- Los selectores pueden probarse, pero no se activa ninguna funcion.
+        for name in pairs(buttons) do if settings[name] then return false end end
+        return testMode and RunService:IsStudio()
+    end)
+    check("Preferencias false", function()
+        return normalizedPreferences({ShowFOV = false}).ShowFOV == false
+    end)
+    check("Limites y campos", function()
+        local normalized = normalizedPreferences({FOV = 9999, Theme = 99, Aimbot = true})
+        return normalized.FOV == 700 and normalized.Theme == #themes and normalized.Aimbot == nil
+    end)
+    check("Atajos unicos", function()
+        local seen = {}
+        for _, key in ipairs(keyNames) do
+            if not validKeys[settings[key]] or seen[settings[key]] then return false end
+            seen[settings[key]] = true
+        end
+        return true
+    end)
+    check("JSON round trip", function()
+        local expected = normalizedPreferences(settings)
+        local actual = HttpService:JSONDecode(HttpService:JSONEncode(expected))
+        for k, v in pairs(expected) do if actual[k] ~= v then return false end end
+        return true
+    end)
+    testStatus.Text = string.format("UI self-test: %d/%d OK. %s", passed, total, #failures == 0 and "No prueba combate ni Xeno." or table.concat(failures, ", "))
+    record(testStatus.Text, passed ~= total)
+end)
+testStatus = info("Prueba de interfaz y configuracion en Studio. No prueba la API de RIVALS ni del executor.", 88)
+ui.resetTestStatus = function()
+    testStatus.Text = "Prueba de interfaz y configuracion en Studio. No prueba la API de RIVALS ni del executor."
+end
+-- V4.4: UI extensions. Use a scoped block to stay within Lua's local-variable limit.
+do
+    local function connect(signal, callback)
+        table.insert(connections, signal:Connect(function(...)
+            if not active then return end
+            local ok, err = pcall(callback, ...)
+            if not ok then record("UI: " .. tostring(err), true) end
+        end))
+    end
+    local function newTextBox(label, value)
+        local input = Instance.new("TextBox")
+        layoutOrder = layoutOrder + 1
+        input.LayoutOrder = layoutOrder
+        input.Size = UDim2.new(1, -7, 0, 34)
+        input.Text = value or ""
+        input.PlaceholderText = label
+        input.ClearTextOnFocus = false
+        input.Font = Enum.Font.Gotham
+        input.TextSize = 13
+        input.TextColor3 = Color3.new(1,1,1)
+        input.PlaceholderColor3 = Color3.fromRGB(180,180,190)
+        input.ZIndex = 4
+        themePart(input, "BackgroundColor3", "holder")
+        input.Parent = container
+        Instance.new("UICorner", input).CornerRadius = UDim.new(0,7)
+        return input
+    end
+
+    -- Window scale respects available viewport; the desired scale stays saved.
+    local menuScale = Instance.new("UIScale", frame)
+    v45.menuScale = menuScale
+    local function applyScale()
+        local cam = workspace.CurrentCamera
+        local requested = settings.UIScale / 100
+        local width = settings.CompactMode and math.min(320, settings.MenuWidth) or settings.MenuWidth
+        local height = settings.CompactMode and math.min(350, settings.MenuHeight) or settings.MenuHeight
+        frame.Size = UDim2.fromOffset(width, height)
+        local effective = requested
+        if cam then
+            local size = cam.ViewportSize
+            if size.X > 0 and size.Y > 0 then
+                effective = math.min(requested, math.max(0.1, (size.X - 20)/width), math.max(0.1, (size.Y - 20)/height))
+                local pos = frame.AbsolutePosition
+                local x = clamp(pos.X, 0, math.max(0, size.X - width*effective))
+                local y = clamp(pos.Y, 0, math.max(0, size.Y - height*effective))
+                if math.abs(x-pos.X)>1 or math.abs(y-pos.Y)>1 then frame.Position = UDim2.fromOffset(x,y) end
+            end
+        end
+        if math.abs(menuScale.Scale-effective)>0.001 then menuScale.Scale = effective end
+    end
+
+    v45.applyScale = applyScale
+
+    -- Optional local notifications, no animation, auto-hide.
+    local toast = Instance.new("TextLabel")
+    toast.Name = "V44Notification"
+    toast.AnchorPoint = Vector2.new(0.5,0)
+    toast.Position = UDim2.new(0.5,0,0,12)
+    toast.Size = UDim2.new(0.9,0,0,36)
+    local toastLimit = Instance.new("UISizeConstraint",toast)
+    toastLimit.MaxSize = Vector2.new(380,36)
+    toast.TextWrapped = true
+    toast.TextColor3 = Color3.new(1,1,1)
+    toast.Font = Enum.Font.GothamBold
+    toast.TextSize = 13
+    toast.ZIndex = 20
+    toast.Visible = false
+    themePart(toast,"BackgroundColor3","on")
+    toast.Parent = gui
+    Instance.new("UICorner",toast).CornerRadius = UDim.new(0,8)
+    function v44.notify(text)
+        if not active or not settings.Notifications then return end
+        toast.Text = tostring(text):sub(1,130)
+        toast.Visible = true
+        v44.toastUntil = os.clock() + 3
+    end
+
+    -- Performance dashboard with real local samples only.
+    container = pages.Stats
+    info("ADVANCED STATS", 24)
+    local summary = info("FPS MIN / AVG / MAX: --", 50)
+    local memoryLabel = info("Memory: --", 28)
+    local timerLabel = info("Session: 00:00:00", 28)
+    local chartCaption = info("FPS HISTORY | 48 samples", 24)
+    local graph = Instance.new("Frame")
+    layoutOrder = layoutOrder + 1
+    graph.LayoutOrder = layoutOrder
+    graph.Size = UDim2.new(1,-7,0,112)
+    graph.ClipsDescendants = true
+    graph.BorderSizePixel = 0
+    themePart(graph,"BackgroundColor3","holder")
+    graph.ZIndex = 4
+    graph.Parent = container
+    Instance.new("UICorner",graph).CornerRadius = UDim.new(0,7)
+    local bars = {}
+    for i=1,48 do
+        local bar = Instance.new("Frame")
+        bar.AnchorPoint = Vector2.new(0,1)
+        bar.Position = UDim2.new((i-1)/48,1,1,-2)
+        bar.Size = UDim2.new(1/48,-2,0,0)
+        bar.BorderSizePixel = 0
+        bar.Visible = false
+        themePart(bar,"BackgroundColor3","accent")
+        bar.ZIndex = 5
+        bar.Parent = graph
+        bars[i] = bar
+    end
+    local function sessionTime()
+        local seconds = math.max(0,math.floor(os.clock()-v44.started))
+        return string.format("%02d:%02d:%02d", math.floor(seconds/3600),math.floor(seconds/60)%60,seconds%60)
+    end
+    local function fpsSummary()
+        if not v44.sampleMin or v44.totalTime <= 0 then return "FPS MIN / AVG / MAX: --" end
+        return string.format("FPS MIN %.0f | AVG %.0f | MAX %.0f",v44.sampleMin,v44.totalFrames/v44.totalTime,v44.sampleMax)
+    end
+    function v44.drawGraph()
+        if not frame.Visible or selectedTab ~= "Stats" then return end
+        summary.Text = fpsSummary()
+        memoryLabel.Text = v44.lastMemory
+        timerLabel.Text = "Session: " .. sessionTime()
+        local limit = 60
+        for _, fps in ipairs(v44.sampleHistory) do limit = math.max(limit,fps) end
+        limit = math.ceil(limit/30)*30
+        chartCaption.Text = string.format("FPS HISTORY | %d/48 samples | 0-%.0f FPS",#v44.sampleHistory,limit)
+        local offset = 48-#v44.sampleHistory
+        for i,bar in ipairs(bars) do
+            local fps = v44.sampleHistory[i-offset]
+            bar.Visible = fps ~= nil
+            if fps then bar.Size = UDim2.new(1/48,-2,0,math.max(1,math.floor(107*clamp(fps/limit,0,1)))) end
+        end
+    end
+    button("RESET PERFORMANCE STATS",function()
+        clearTable(v44.sampleHistory)
+        v44.sampleMin,v44.sampleMax,v44.lastFps = nil,nil,nil
+        v44.totalFrames,v44.totalTime = 0,0
+        v45.pingCount,v45.pingTotal,v45.pingMin,v45.pingMax = 0,0,nil,nil
+        v45.statsReset = os.clock()
+        if v47.resetPing then v47.resetPing() end
+        fpsFrames,fpsElapsed = 0,0
+        fpsLabel.Text = "FPS: --"
+        v44.drawGraph()
+        v44.notify("Performance stats reset")
+    end)
+    -- Move advanced metrics ahead of the long diagnostic log.
+    local statsOrder = -20
+    for _,obj in ipairs({summary,memoryLabel,timerLabel,chartCaption,graph}) do
+        obj.LayoutOrder = statsOrder
+        statsOrder = statsOrder+1
+    end
+
+    -- HUD with independent scale and four positions.
+    local hud = Instance.new("TextLabel")
+    hud.Name = "V44PerformanceHUD"
+    hud.Size = UDim2.fromOffset(210,80)
+    hud.TextSize = 13
+    hud.Font = Enum.Font.GothamBold
+    hud.TextColor3 = Color3.new(1,1,1)
+    hud.TextWrapped = true
+    hud.Text = "FPS: --"
+    hud.ZIndex = 2
+    hud.BackgroundTransparency = 0.18
+    themePart(hud,"BackgroundColor3","holder")
+    hud.Parent = gui
+    Instance.new("UICorner",hud).CornerRadius = UDim.new(0,7)
+    local hudScale = Instance.new("UIScale",hud)
+    local corners = {"TOP LEFT", "TOP RIGHT", "BOTTOM LEFT", "BOTTOM RIGHT"}
+    function v44.refreshHUD()
+        applyScale()
+        if toast.Visible and (not settings.Notifications or os.clock() >= (v44.toastUntil or 0)) then toast.Visible = false end
+        hud.Visible = settings.HUDEnabled
+        if not hud.Visible then return end
+        local right = settings.HUDCorner == 2 or settings.HUDCorner == 4
+        local bottom = settings.HUDCorner >= 3
+        hud.AnchorPoint = Vector2.new(right and 1 or 0,bottom and 1 or 0)
+        hud.Position = UDim2.new(right and 1 or 0,right and -12 or 12,bottom and 1 or 0,bottom and -12 or 12)
+        hudScale.Scale = settings.HUDScale/100
+        hud.Text = (v44.lastFps and string.format("FPS: %.0f",v44.lastFps) or "FPS: --") .. " | " .. v44.lastPing .. "\n" .. v44.lastMemory .. "\nSession: " .. sessionTime()
+    end
+    table.insert(refreshers,function() v44.refreshHUD() end)
+
+    container = pages.Menu
+    info("CUSTOM THEME / UI",24)
+    slider("UIScale","UI scale",70,130,5,"%")
+    local colorInputs = {}
+    for _,pair in ipairs({{"CustomBackground","Background HEX"},{"CustomButton","Button HEX"},{"CustomAccent","Accent HEX"}}) do
+        info(pair[2] .. " (#RRGGBB)",24)
+        colorInputs[pair[1]] = newTextBox(pair[2],"#" .. settings[pair[1]])
+    end
+    button("APPLY CUSTOM THEME",function()
+        local values = {}
+        for key,input in pairs(colorInputs) do
+            local value = normalizedHex(input.Text,nil)
+            if not value then v44.notify("Invalid HEX: use RRGGBB"); record("Invalid custom theme color: " .. key,true); return end
+            values[key] = value
+        end
+        for key,value in pairs(values) do settings[key] = value end
+        settings.Theme = 7
+        applyTheme()
+        record("Custom theme applied")
+        v44.notify("Custom theme applied")
+    end)
+    table.insert(refreshers,function()
+        -- Keep uncommitted input while editing; sync only after explicit theme/profile/reset changes.
+        for key,input in pairs(colorInputs) do
+            if v44.lastColorValues == nil or v44.lastColorValues[key] ~= settings[key] then
+                input.Text = "#" .. settings[key]
+            end
+        end
+        v44.lastColorValues = {CustomBackground=settings.CustomBackground,CustomButton=settings.CustomButton,CustomAccent=settings.CustomAccent}
+    end)
+    info("CUSTOM HUD",24)
+    visualToggle("HUDEnabled","Performance HUD")
+    local cornerButton = button("HUD POSITION",function() settings.HUDCorner = settings.HUDCorner%4+1; refreshControls() end)
+    table.insert(refreshers,function() cornerButton.Text = "HUD POSITION: " .. corners[settings.HUDCorner] end)
+    slider("HUDScale","HUD scale",70,150,5,"%")
+
+    container = pages.Settings
+    info("V4.5 PREFERENCES",24)
+    visualToggle("PerformanceMode","Performance Mode")
+    info("Pauses RGB border and refreshes graph, diagnostics and HUD less often. Does not change game graphics or combat settings.",67)
+    visualToggle("Notifications","Notifications")
+    visualToggle("AutoSave","Auto Save")
+    info("Auto Save writes changed visual preferences only, after they have settled. No combat toggles or target selections are saved.",70)
+    function v44.autoSave(force)
+        if not settings.AutoSave then v44.dirtySince=nil; v44.lastObserved=nil; return end
+        local current = normalizedPreferences(settings)
+        local changed, observedChange = false, false
+        for _,key in ipairs(preferenceKeys) do
+            if not v44.lastSaved or current[key] ~= v44.lastSaved[key] then changed=true end
+            if not v44.lastObserved or current[key] ~= v44.lastObserved[key] then observedChange=true end
+        end
+        v44.lastObserved=current
+        if not changed then v44.dirtySince=nil; return end
+        if observedChange or not v44.dirtySince then v44.dirtySince=os.clock() end
+        if force or (not activeSlider and not v45.resizing and os.clock()-v44.dirtySince>=2) then
+            savePreferences()
+            v44.dirtySince=nil
+        end
+    end
+
+    -- Named, bounded profiles; normalized visual data only. Stored separately.
+    local profilesFile = "RivalsPrivateHubV47CombinedProfiles.json"
+    local function sanitizeProfiles(source)
+        local out={}
+        if type(source)~="table" then return out end
+        for i=1,3 do
+            local value=source[tostring(i)] or source[i]
+            if type(value)=="table" and type(value.data)=="table" then
+                local name=type(value.name)=="string" and value.name:gsub("[%c]"," "):sub(1,24) or ("Profile "..i)
+                out[tostring(i)]={name=name,data=normalizedPreferences(value.data)}
+            end
+        end
+        return out
+    end
+    local profileSource=_G.PrivateHubV47CombinedProfiles or _G.PrivateHubV47VisualProfiles or _G.PrivateHubV46VisualProfiles or _G.RivalsV45Profiles
+    if type(profileSource)~="table" and type(readfile)=="function" then
+        for _, filename in ipairs({profilesFile, "RivalsPrivateHubV45Profiles.json", "RivalsPrivateHubV44Profiles.json"}) do
+            local ok,result=pcall(function() return HttpService:JSONDecode(readfile(filename)) end)
+            if ok and type(result)=="table" then profileSource=result; break end
+        end
+    end
+    if type(profileSource)~="table" then profileSource=_G.RivalsV44Profiles end
+    v44.profiles=sanitizeProfiles(profileSource)
+    local function saveProfiles()
+        _G.PrivateHubV47CombinedProfiles=sanitizeProfiles(v44.profiles)
+        if type(writefile)=="function" then
+            local ok,err=pcall(function() writefile(profilesFile,HttpService:JSONEncode(v44.profiles)) end)
+            if ok then return "Profiles saved to JSON and session" end
+            record("Profile JSON: "..tostring(err),true)
+        end
+        return "Profiles saved in session only"
+    end
+    info("VISUAL PROFILES (3 SLOTS)",24)
+    local profileSlot=1
+    local slotButton
+    local profileName=newTextBox("Profile name","")
+    local profileStatus=info("",62)
+    local function refreshProfile()
+        local profile=v44.profiles[tostring(profileSlot)]
+        slotButton.Text="PROFILE "..profileSlot..": "..(profile and profile.name or "EMPTY")
+        profileName.Text=profile and profile.name or ("Profile "..profileSlot)
+    end
+    slotButton=button("PROFILE SLOT",function() profileSlot=profileSlot%3+1; refreshProfile() end)
+    button("SAVE PROFILE",function()
+        local name=profileName.Text:gsub("[%c]"," "):sub(1,24)
+        if not name:match("%S") then name="Profile "..profileSlot end
+        v44.profiles[tostring(profileSlot)]={name=name,data=normalizedPreferences(settings)}
+        profileStatus.Text=saveProfiles()
+        refreshProfile()
+        v44.notify("Profile saved: "..name)
+    end)
+    button("LOAD PROFILE",function()
+        local profile=v44.profiles[tostring(profileSlot)]
+        if not profile then profileStatus.Text="Slot empty"; return end
+        -- Do not overwrite autosave choice or favorites when switching visual profiles.
+        local auto,favorites=settings.AutoSave,settings.Favorites
+        applyPreferences(profile.data)
+        settings.AutoSave,settings.Favorites=auto,favorites
+        closeDropdown()
+        applyTheme()
+        profileStatus.Text="Loaded: "..profile.name.." (visual preferences only)"
+        v44.notify(profileStatus.Text)
+    end)
+    button("DELETE PROFILE",function()
+        v44.profiles[tostring(profileSlot)]=nil
+        profileStatus.Text=saveProfiles()
+        refreshProfile()
+        v44.notify("Profile deleted")
+    end)
+    refreshProfile()
+
+    -- Search and favorites navigate to existing controls; never trigger a gameplay action.
+    local function favoritesSet()
+        local set={}
+        for id in settings.Favorites:gmatch("[^\n]+") do set[id]=true end
+        return set
+    end
+    local function toggleFavorite(entry)
+        local set=favoritesSet()
+        if set[entry.id] then
+            set[entry.id]=nil
+        else
+            local count=0
+            for _,item in ipairs(v44.catalog) do if set[item.id] then count=count+1 end end
+            if count>=20 then v44.notify("Favorites limit: 20"); return end
+            set[entry.id]=true
+        end
+        local ordered={}
+        for _,item in ipairs(v44.catalog) do
+            if set[item.id] and #ordered<20 then table.insert(ordered,item.id) end
+        end
+        settings.Favorites=table.concat(ordered,"\n")
+    end
+    local function navigate(entry)
+        if not entry or not pages[entry.page] or not entry.control.Parent then return end
+        selectTab(entry.page)
+        task.defer(function()
+            if not active or selectedTab~=entry.page or not entry.control.Parent then return end
+            local page=pages[entry.page]
+            local scale=math.max(menuScale.Scale,0.01)
+            local y=page.CanvasPosition.Y+(entry.control.AbsolutePosition.Y-page.AbsolutePosition.Y)/scale
+            local maximum=math.max(0,page.AbsoluteCanvasSize.Y-page.AbsoluteWindowSize.Y)
+            page.CanvasPosition=Vector2.new(0,clamp(y-5,0,maximum))
+        end)
+    end
+    local views={}
+    local function makeView(pageName,onlyFavorites)
+        container=pages[pageName]
+        local view={rows={},page=1,onlyFavorites=onlyFavorites}
+        views[pageName]=view
+        info(onlyFavorites and "FAVORITES | up to 20 shortcuts" or "SEARCH ALL CONTROLS",26)
+        if not onlyFavorites then view.input=newTextBox("Search functions...","") end
+        view.status=info("",45)
+        for i=1,8 do
+            local row=Instance.new("Frame")
+            layoutOrder=layoutOrder+1
+            row.LayoutOrder=layoutOrder
+            row.Size=UDim2.new(1,-7,0,34)
+            row.BackgroundTransparency=1
+            row.Visible=false
+            row.ZIndex=4
+            row.Parent=container
+            local go=Instance.new("TextButton")
+            go.Size=UDim2.new(1,-44,1,0)
+            go.TextTruncate=Enum.TextTruncate.AtEnd
+            go.Font=Enum.Font.GothamBold
+            go.TextSize=12
+            go.TextColor3=Color3.new(1,1,1)
+            go.ZIndex=5
+            themePart(go,"BackgroundColor3","button")
+            go.Parent=row
+            Instance.new("UICorner",go).CornerRadius=UDim.new(0,6)
+            local star=Instance.new("TextButton")
+            star.Position=UDim2.new(1,-40,0,0)
+            star.Size=UDim2.fromOffset(40,34)
+            star.Font=Enum.Font.GothamBold
+            star.TextSize=12
+            star.TextColor3=Color3.new(1,1,1)
+            star.ZIndex=5
+            themePart(star,"BackgroundColor3","button")
+            star.Parent=row
+            Instance.new("UICorner",star).CornerRadius=UDim.new(0,6)
+            local data={row=row,go=go,star=star}
+            view.rows[i]=data
+            connect(go.Activated,function() navigate(data.entry) end)
+            connect(star.Activated,function()
+                if data.entry then toggleFavorite(data.entry); if v44.refreshLists then v44.refreshLists() end end
+            end)
+        end
+        button("PREVIOUS PAGE",function() view.page=math.max(1,view.page-1); v44.refreshLists() end)
+        button("NEXT PAGE",function() view.page=view.page+1; v44.refreshLists() end)
+        if onlyFavorites then
+            button("CLEAR FAVORITES",function() settings.Favorites=""; v44.refreshLists() end)
+        else
+            connect(view.input:GetPropertyChangedSignal("Text"),function() view.page=1; v44.refreshLists() end)
+        end
+    end
+    makeView("Search",false)
+    makeView("Favorites",true)
+    function v44.refreshLists()
+        if selectedTab ~= "Search" and selectedTab ~= "Favorites" then return end
+        local fav=favoritesSet()
+        for name,view in pairs(views) do
+            if name == selectedTab then
+            local query=view.input and view.input.Text:lower():sub(1,80) or ""
+            local matches={}
+            for _,entry in ipairs(v44.catalog) do
+                if (not view.onlyFavorites or fav[entry.id]) and (query=="" or (entry.label.." "..entry.page):lower():find(query,1,true)) then
+                    table.insert(matches,entry)
+                end
+            end
+            local count=math.max(1,math.ceil(#matches/8))
+            view.page=clamp(view.page,1,count)
+            view.status.Text=string.format("%d controls | Page %d/%d\nSelect to open; + / - to favorite",#matches,view.page,count)
+            for i,data in ipairs(view.rows) do
+                local entry=matches[(view.page-1)*8+i]
+                data.entry=entry
+                data.row.Visible=entry~=nil
+                if entry then
+                    data.go.Text=entry.page.." / "..entry.label
+                    data.star.Text=fav[entry.id] and "-" or "+"
+                    data.star.BackgroundColor3=fav[entry.id] and theme().on or theme().button
+                end
+            end
+            end
+        end
+    end
+    table.insert(refreshers,v44.refreshLists)
+    v44.refreshLists()
+    v44.refreshHUD()
+end
+
+-- V4.5: UI and preference extensions. No aim trainer or new gameplay mechanics.
+do
+    local function connect(signal, callback)
+        table.insert(connections, signal:Connect(function(...)
+            if not active then return end
+            local ok, err = pcall(callback, ...)
+            if not ok then record("V4.5 UI: " .. tostring(err), true) end
+        end))
+    end
+    local function textBox(placeholder, multiline, height)
+        local input = Instance.new("TextBox")
+        layoutOrder = layoutOrder + 1
+        input.LayoutOrder = layoutOrder
+        input.Size = UDim2.new(1, -7, 0, height or 34)
+        input.Text = ""
+        input.PlaceholderText = placeholder
+        input.ClearTextOnFocus = false
+        input.MultiLine = multiline == true
+        input.TextWrapped = multiline == true
+        input.TextXAlignment = Enum.TextXAlignment.Left
+        input.TextYAlignment = multiline and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center
+        input.Font = Enum.Font.Code
+        input.TextSize = 12
+        input.TextColor3 = Color3.new(1,1,1)
+        input.PlaceholderColor3 = Color3.fromRGB(180,180,190)
+        input.ZIndex = 4
+        themePart(input, "BackgroundColor3", "holder")
+        input.Parent = container
+        Instance.new("UICorner", input).CornerRadius = UDim.new(0,7)
+        local pad = Instance.new("UIPadding",input)
+        pad.PaddingLeft, pad.PaddingRight = UDim.new(0,6), UDim.new(0,6)
+        pad.PaddingTop, pad.PaddingBottom = UDim.new(0,4), UDim.new(0,4)
+        return input
+    end
+    local function duration(seconds)
+        seconds = math.max(0, math.floor(seconds))
+        return string.format("%02d:%02d:%02d", math.floor(seconds/3600), math.floor(seconds/60)%60, seconds%60)
+    end
+    local function sessionDuration() return duration(os.clock() - v44.started) end
+    local function samePreferences(a,b)
+        if not a or not b then return false end
+        for _,k in ipairs(preferenceKeys) do if a[k] ~= b[k] then return false end end
+        return true
+    end
+    local function snapshot()
+        local data = normalizedPreferences(settings)
+        -- The autosave decision is explicit; undo/redo never changes it.
+        data.AutoSave = nil
+        return data
+    end
+    local function boundedPush(stack, value)
+        table.insert(stack, value)
+        if #stack > 30 then table.remove(stack, 1) end
+    end
+    -- Observe changes as a group. Continuous slider / resize changes become one edit.
+    v45.committed = snapshot()
+    v45.observed = snapshot()
+    function v45.observe(force)
+        if v45.restoring then return end
+        local now = snapshot()
+        if not samePreferences(now,v45.observed) then
+            v45.observed, v45.changedAt = now, os.clock()
+        end
+        if samePreferences(now,v45.committed) then v45.changedAt = nil; return end
+        if force or (not activeSlider and not v45.resizing and v45.changedAt and os.clock()-v45.changedAt >= 0.6) then
+            boundedPush(v45.undo, v45.committed)
+            clearTable(v45.redo)
+            v45.committed, v45.changedAt = now, nil
+        end
+    end
+    local function restoreSnapshot(data)
+        local autosave = settings.AutoSave
+        v45.restoring = true
+        applyPreferences(data)
+        settings.AutoSave = autosave
+        v45.committed, v45.observed = snapshot(), snapshot()
+        v45.changedAt = nil
+        closeDropdown()
+        if ui.cancelKeyCapture then ui.cancelKeyCapture() end
+        local ok,err = pcall(applyTheme)
+        v45.restoring = false
+        if not ok then record("Preferences refresh: "..tostring(err), true) end
+    end
+    local function undoPreference()
+        v45.observe(true)
+        local previous = table.remove(v45.undo)
+        if not previous then return false end
+        boundedPush(v45.redo, snapshot())
+        restoreSnapshot(previous)
+        return true
+    end
+    local function redoPreference()
+        v45.observe(true)
+        local nextValue = table.remove(v45.redo)
+        if not nextValue then return false end
+        boundedPush(v45.undo, snapshot())
+        restoreSnapshot(nextValue)
+        return true
+    end
+    -- Dashboard and Safe Mode. Never restore active gameplay settings on unlock.
+    container = pages.Home
+    info("DASHBOARD", 26)
+    local dashboard = info("Loading...", 104)
+    local safeButton
+    safeButton = button("SAFE MODE: ON", function()
+        disableGameFunctions()
+        v45.safe = not v45.safe
+        applyVisuals()
+        v45.refreshDashboard()
+        record(v45.safe and "Safe Mode enabled" or "Safe Mode exited; gameplay toggles remain off")
+        if v44.notify then v44.notify(v45.safe and "Safe Mode enabled" or "Safe Mode exited") end
+    end)
+    local safeHelp = info("Safe Mode starts ON. Exit explicitly to unlock the original controls; all gameplay toggles stay off.", 65)
+    local function openPage(name)
+        frame.Visible = true
+        selectTab(name)
+    end
+    button("OPEN FAVORITES", function() openPage("Favorites") end)
+    button("OPEN PERFORMANCE", function() openPage("Stats") end)
+    button("OPEN VISUAL SETTINGS", function() openPage("Menu") end)
+    button("OPEN SETTINGS", function() openPage("Settings") end)
+    button("OPEN SEARCH", function() openPage("Search") end)
+    -- Safe Mode is also available on the dashboard when other UI is minimized.
+    function v45.refreshDashboard()
+        safeButton.Text = "SAFE MODE: " .. (v45.safe and "ON" or "OFF")
+        safeButton.BackgroundColor3 = v45.safe and theme().on or theme().button
+        safeHelp.Text = settings.Language == "ES"
+            and "El modo seguro inicia activado. Al salir, las funciones de juego permanecen apagadas."
+            or "Safe Mode starts ON. Exit explicitly to unlock the original controls; all gameplay toggles stay off."
+        if not frame.Visible or selectedTab ~= "Home" then return end
+        local count = 0
+        for name in pairs(buttons) do if settings[name] then count = count + 1 end end
+        local fps = v44.lastFps and string.format("%.0f",v44.lastFps) or "--"
+        if settings.Language == "ES" then
+            dashboard.Text = string.format("FPS: %s | %s\nSesion: %s | Errores: %d\nFunciones activas: %d | Modo seguro: %s\n%s", fps,v44.lastPing,sessionDuration(),diagnostics.errors,count,v45.safe and "SI" or "NO",v44.lastMemory)
+        else
+            dashboard.Text = string.format("FPS: %s | %s\nSession: %s | Errors: %d\nActive functions: %d | Safe Mode: %s\n%s", fps,v44.lastPing,sessionDuration(),diagnostics.errors,count,v45.safe and "ON" or "OFF",v44.lastMemory)
+        end
+    end
+    table.insert(refreshers,v45.refreshDashboard)
+
+    -- Navigation-only floating shortcuts, available on touch devices as well.
+    local quickBar = Instance.new("Frame")
+    quickBar.Name = "V45QuickAccess"
+    quickBar.AnchorPoint = Vector2.new(0.5,1)
+    quickBar.Position = UDim2.new(0.5,0,1,-12)
+    quickBar.Size = UDim2.new(0.94,0,0,40)
+    quickBar.ZIndex = 90
+    themePart(quickBar,"BackgroundColor3","holder")
+    quickBar.Parent = gui
+    Instance.new("UICorner",quickBar).CornerRadius = UDim.new(0,9)
+    local quickLimit = Instance.new("UISizeConstraint",quickBar)
+    quickLimit.MaxSize = Vector2.new(450,40)
+    local quickLayout = Instance.new("UIListLayout",quickBar)
+    quickLayout.FillDirection = Enum.FillDirection.Horizontal
+    quickLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    quickLayout.Padding = UDim.new(0,3)
+    quickLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    quickLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    local quickButtons = {}
+    for i,name in ipairs({"Home","Favorites","Stats","Settings"}) do
+        local targetPage = name
+        local b = Instance.new("TextButton")
+        b.Text = name
+        b.Size = UDim2.new(0.25,-5,1,-6)
+        b.LayoutOrder = i
+        b.ZIndex = 91
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 11
+        b.TextScaled = false
+        b.TextTruncate = Enum.TextTruncate.AtEnd
+        b.TextColor3 = Color3.new(1,1,1)
+        themePart(b,"BackgroundColor3","button")
+        b.Parent = quickBar
+        Instance.new("UICorner",b).CornerRadius = UDim.new(0,6)
+        quickButtons[name] = b
+        connect(b.Activated,function() openPage(targetPage) end)
+    end
+    local reopen = Instance.new("TextButton")
+    reopen.Name = "V45ReopenMenu"
+    reopen.Text = "OPEN HUB"
+    reopen.AnchorPoint = Vector2.new(0.5,1)
+    reopen.Position = UDim2.new(0.5,0,1,-12)
+    reopen.Size = UDim2.fromOffset(134,40)
+    reopen.ZIndex = 92
+    reopen.Font = Enum.Font.GothamBold
+    reopen.TextSize = 13
+    reopen.TextColor3 = Color3.new(1,1,1)
+    themePart(reopen,"BackgroundColor3","on")
+    reopen.Parent = gui
+    Instance.new("UICorner",reopen).CornerRadius = UDim.new(0,7)
+    connect(reopen.Activated,function() openPage(selectedTab) end)
+    local function refreshQuickAccess()
+        quickBar.Visible = settings.QuickAccess
+        reopen.Visible = not settings.QuickAccess and not frame.Visible
+    end
+    connect(frame:GetPropertyChangedSignal("Visible"),refreshQuickAccess)
+    table.insert(refreshers,refreshQuickAccess)
+
+    -- Resizable menu with independent saved dimensions. Compact mode is reversible.
+    container = pages.Menu
+    info("WINDOW & ACCESSIBILITY",26)
+    visualToggle("QuickAccess","Quick Access")
+    visualToggle("CompactMode","Compact Mode")
+    slider("MenuWidth","Menu width",300,760,10," px")
+    slider("MenuHeight","Menu height",320,900,10," px")
+    button("RESET WINDOW SIZE",function()
+        settings.MenuWidth,settings.MenuHeight,settings.CompactMode = 400,460,false
+        refreshControls()
+    end)
+    info("Drag the title to move; drag the lower-right handle to resize. Touch and mouse supported.",65)
+    local grip = Instance.new("TextButton")
+    grip.Name = "V45ResizeHandle"
+    grip.AnchorPoint = Vector2.new(1,1)
+    grip.Position = UDim2.new(1,-2,1,-2)
+    grip.Size = UDim2.fromOffset(24,16)
+    grip.Text = "///"
+    grip.TextSize = 12
+    grip.Font = Enum.Font.GothamBold
+    grip.TextColor3 = Color3.new(1,1,1)
+    grip.ZIndex = 99
+    themePart(grip,"BackgroundColor3","on")
+    grip.Parent = frame
+    Instance.new("UICorner",grip).CornerRadius = UDim.new(0,4)
+    local resizeInput, startX, startY, startW, startH, startScale
+    connect(grip.InputBegan,function(input)
+        if resizeInput then return end
+        local kind = input.UserInputType
+        if kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch then return end
+        v45.observe(true)
+        resizeInput, v45.resizing = input, true
+        startX,startY = input.Position.X,input.Position.Y
+        startScale = math.max(0.1,v45.menuScale.Scale)
+        startW,startH = frame.Size.X.Offset,frame.Size.Y.Offset
+    end)
+    connect(UIS.InputChanged,function(input)
+        if not resizeInput then return end
+        if (resizeInput.UserInputType == Enum.UserInputType.Touch and input == resizeInput)
+            or (resizeInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement) then
+            settings.CompactMode = false
+            settings.MenuWidth = clamp(math.floor(startW + (input.Position.X-startX)/startScale + 0.5),300,760)
+            settings.MenuHeight = clamp(math.floor(startH + (input.Position.Y-startY)/startScale + 0.5),320,900)
+            -- Update size only during drag; refresh all controls once released.
+            v45.applyScale()
+        end
+    end)
+    connect(UIS.InputEnded,function(input)
+        if resizeInput and (input == resizeInput or (resizeInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1)) then
+            resizeInput,v45.resizing = nil,false
+            refreshControls()
+            v45.observe(true)
+        end
+    end)
+    connect(UIS.WindowFocusReleased,function()
+        if resizeInput then resizeInput,v45.resizing = nil,false; refreshControls() end
+    end)
+
+    -- Crosshair V2: a visual overlay only; preserves original default cross shape.
+    local dot = Instance.new("Frame")
+    dot.Name = "CenterDot"
+    dot.AnchorPoint = Vector2.new(0.5,0.5)
+    dot.Position = UDim2.fromOffset(0,0)
+    dot.BorderSizePixel = 0
+    dot.ZIndex = 1
+    dot.Parent = crosshair
+    Instance.new("UICorner",dot).CornerRadius = UDim.new(1,0)
+    local ring = Instance.new("Frame")
+    ring.Name = "Outline"
+    ring.AnchorPoint = Vector2.new(0.5,0.5)
+    ring.Position = UDim2.fromOffset(0,0)
+    ring.BackgroundTransparency = 1
+    ring.BorderSizePixel = 0
+    ring.ZIndex = 1
+    ring.Parent = crosshair
+    local ringCorner = Instance.new("UICorner",ring)
+    local ringStroke = Instance.new("UIStroke",ring)
+    ringStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    function v45.applyCrosshair()
+        local shape = settings.CrosshairShape
+        local color = palette[settings.CrosshairColor][2]
+        local alpha = 1-settings.CrosshairOpacity/100
+        local radius = settings.CrosshairSize
+        dot.Visible = shape == 2
+        dot.BackgroundColor3,dot.BackgroundTransparency = color,alpha
+        local dotSize = math.max(settings.CrosshairThickness,math.floor(radius/2))
+        dot.Size = UDim2.fromOffset(dotSize,dotSize)
+        ring.Visible = shape == 3 or shape == 5
+        local side = radius*2
+        if shape == 5 then side = math.max(4,math.floor(side/math.sqrt(2)+0.5)) end
+        ring.Size = UDim2.fromOffset(side,side)
+        ring.Rotation = shape == 5 and 45 or 0
+        ringCorner.CornerRadius = shape == 5 and UDim.new(0,0) or UDim.new(1,0)
+        ringStroke.Color,ringStroke.Thickness,ringStroke.Transparency = color,settings.CrosshairThickness,alpha
+    end
+    container = pages.Visuals
+    info("CUSTOM CROSSHAIR V2",26)
+    local shapeNames = {"Cross","Dot","Circle","T Shape","Diamond"}
+    local shapeButton = button("CROSSHAIR SHAPE",function()
+        settings.CrosshairShape = settings.CrosshairShape%#shapeNames+1
+        refreshControls()
+    end)
+    table.insert(refreshers,function()
+        local names = settings.Language == "ES" and {"Cruz","Punto","Circulo","Forma T","Rombo"} or shapeNames
+        shapeButton.Text = "CROSSHAIR SHAPE: "..names[settings.CrosshairShape]
+    end)
+    slider("CrosshairThickness","Crosshair thickness",1,6,1," px")
+    slider("CrosshairGap","Crosshair gap",0,18,1," px")
+    slider("CrosshairOpacity","Crosshair opacity",10,100,5,"%")
+    button("RESET CROSSHAIR V2",function()
+        for _,key in ipairs({"CrosshairShape","CrosshairThickness","CrosshairGap","CrosshairOpacity","CrosshairSize","CrosshairColor"}) do settings[key]=defaults[key] end
+        refreshControls()
+    end)
+    info("Circle and diamond use size and thickness; gap applies to cross and T. Visual overlays are hidden in Safe Mode.",70)
+
+    -- Configuration import/export. Data only, no execution, no gameplay state.
+    container = pages.Settings
+    info("CONFIG EXPORT / IMPORT",26)
+    local configText = textBox("Paste visual configuration JSON here", true, 146)
+    local configStatus = info("Only visual preferences and UI shortcuts are exported. No scripts or active gameplay state.",65)
+    local function encodeConfig()
+        return HttpService:JSONEncode({format="PrivateHubVisualConfig",version=1,preferences=normalizedPreferences(settings)})
+    end
+    local function decodeConfig(raw)
+        if type(raw)~="string" or #raw==0 or #raw>32768 then return nil,"Invalid size (1-32768 bytes)" end
+        local ok,data=pcall(function() return HttpService:JSONDecode(raw) end)
+        if not ok or type(data)~="table" then return nil,"Invalid JSON" end
+        if data.format~="PrivateHubVisualConfig" or data.version~=1 or type(data.preferences)~="table" then return nil,"Unsupported config format" end
+        local known = 0
+        for _,k in ipairs(preferenceKeys) do if data.preferences[k]~=nil then known=known+1 end end
+        if known==0 then return nil,"No recognized preferences" end
+        -- Require known typed values; normalization clamps ranges and drops unknown keys.
+        for _,k in ipairs(preferenceKeys) do
+            local value=data.preferences[k]
+            if value~=nil and type(value)~=type(defaults[k]) then return nil,"Invalid type: "..k end
+        end
+        return normalizedPreferences(data.preferences)
+    end
+    button("EXPORT VISUAL CONFIG",function()
+        local ok,result=pcall(encodeConfig)
+        if not ok then configStatus.Text="Export failed";record(result,true);return end
+        configText.Text=result
+        configStatus.Text="JSON ready. Select and copy the text manually."
+    end)
+    button("IMPORT VISUAL CONFIG",function()
+        local data,err=decodeConfig(configText.Text)
+        if not data then configStatus.Text=err;record("Config import: "..err,true);return end
+        v45.observe(true)
+        local before=snapshot()
+        local auto=settings.AutoSave
+        applyPreferences(data)
+        settings.AutoSave=auto
+        applyTheme()
+        v45.observe(true)
+        configStatus.Text=samePreferences(before,snapshot()) and "Configuration unchanged" or "Visual configuration imported. Undo available."
+        record("Visual configuration imported")
+    end)
+    button("CLEAR CONFIG TEXT",function() configText.Text="" end)
+    info("PREFERENCE HISTORY",26)
+    local historyLabel=info("Undo: 0 | Redo: 0",30)
+    local function historyStatus()
+        historyLabel.Text=string.format("Undo: %d | Redo: %d",#v45.undo,#v45.redo)
+    end
+    button("UNDO PREFERENCES",function()
+        if not undoPreference() then configStatus.Text="Nothing to undo" else configStatus.Text="Preferences restored" end
+        historyStatus()
+    end)
+    button("REDO PREFERENCES",function()
+        if not redoPreference() then configStatus.Text="Nothing to redo" else configStatus.Text="Preferences restored" end
+        historyStatus()
+    end)
+    button("CLEAR PREFERENCE HISTORY",function()
+        clearTable(v45.undo);clearTable(v45.redo)
+        v45.committed,v45.observed=snapshot(),snapshot()
+        v45.changedAt=nil;historyStatus()
+    end)
+    info("30 edits per direction, grouped during slider movement. History is session-only. Auto Save is not changed by Undo or Import.",75)
+
+    -- Performance alerts: sustained threshold violations, 30-second cooldown.
+    container=pages.Stats
+    info("PERFORMANCE ALERTS",26)
+    visualToggle("PerformanceAlerts","Performance Alerts")
+    slider("AlertFPS","Low FPS threshold",15,120,5," FPS")
+    slider("AlertPing","High ping threshold",50,400,10," ms")
+    local alertLabel=info("Alerts: OFF",58)
+    local function checkAlert(key,condition,message)
+        local state=v45.alerts[key] or {count=0,last=-math.huge}
+        v45.alerts[key]=state
+        state.count=condition and (state.count+1) or 0
+        if state.count>=3 and os.clock()-state.last>=30 then
+            state.last=os.clock()
+            record(message)
+            if v44.notify then v44.notify(message) end
+        end
+    end
+    local function parsePing()
+        local n=tonumber(v44.lastPing:match("(%d+)%s*ms"))
+        if n and n>=0 then return n end
+        return nil
+    end
+    info("SESSION REPORT",26)
+    local reportText=textBox("Session report will appear here",true,165)
+    local function generateReport()
+        local fps="FPS: unavailable"
+        if v44.sampleMin and v44.totalTime>0 then
+            fps=string.format("FPS min/avg/max: %.0f / %.0f / %.0f",v44.sampleMin,v44.totalFrames/v44.totalTime,v44.sampleMax)
+        end
+        local ping="Ping: unavailable"
+        if v45.pingCount>0 then
+            ping=string.format("Ping min/avg/max: %.0f / %.0f / %.0f ms (%d samples)",v45.pingMin,v45.pingTotal/v45.pingCount,v45.pingMax,v45.pingCount)
+        end
+        local text=table.concat({"PRIVATE HUB V4.7 COMBINED | SESSION REPORT","Session: "..sessionDuration(),"Stats window: "..duration(os.clock()-(v45.statsReset or v44.started)),fps,ping,v44.lastMemory,"Errors: "..diagnostics.errors,"Safe Mode: "..(v45.safe and "ON" or "OFF")},"\n")
+        if settings.Language=="ES" then
+            local translations={{"SESSION REPORT","INFORME DE SESION"},{"Session:","Sesion:"},{"Stats window:","Periodo de medicion:"},{"unavailable","no disponible"},{"samples","muestras"},{"Memory:","Memoria:"},{"Errors:","Errores:"},{"Safe Mode:","Modo seguro:"},{"min/avg/max","min/media/max"}}
+            for _,pair in ipairs(translations) do text=text:gsub(pair[1],pair[2]) end
+        end
+        return text
+    end
+    button("GENERATE SESSION REPORT",function() reportText.Text=generateReport() end)
+    button("CLEAR SESSION REPORT",function() reportText.Text="" end)
+    info("Report uses local measurements since launch or the last statistics reset. No game outcomes are recorded.",65)
+
+    -- Dependency check, without executing gameplay or writing files.
+    container=pages.Settings
+    info("SYSTEM CHECK",26)
+    local systemLabel=info("Run checks for interface and preferences. No gameplay or executor validation.",100)
+    local function systemCheck()
+        local passed,total=0,0
+        local result={}
+        local function check(name,fn)
+            total=total+1
+            local ok,value=pcall(fn)
+            if ok and value==true then passed=passed+1;table.insert(result,"OK: "..name)
+            else table.insert(result,"FAIL: "..name) end
+        end
+        check("GUI",function() return gui.Parent~=nil and frame.Parent==gui end)
+        check("Pages",function() for _,name in ipairs(tabNames) do if not pages[name] or not tabButtons[name] then return false end end return true end)
+        check("Touch / resize controls",function() return grip.Parent==frame and quickBar.Parent==gui and reopen.Parent==gui end)
+        check("Visual configuration JSON",function() local decoded=decodeConfig(encodeConfig());return decoded~=nil and samePreferences(decoded,normalizedPreferences(settings)) end)
+        check("Preference whitelist",function() local sample=normalizedPreferences({Aimbot=true,Ragebot=true,Fly=true,MenuWidth=9999});return sample.Aimbot==nil and sample.Ragebot==nil and sample.Fly==nil and sample.MenuWidth==760 end)
+        check("Safe Mode state",function() if not v45.safe then return true end for name in pairs(buttons) do if settings[name] then return false end end return true end)
+        check("Crosshair objects",function() return dot.Parent==crosshair and ring.Parent==crosshair end)
+        check("Services",function() return Players~=nil and UIS~=nil and RunService~=nil and HttpService~=nil end)
+        local disk=type(readfile)=="function" and type(writefile)=="function"
+        local header=string.format("SYSTEM CHECK: %d/%d\nDisk API (optional): %s\n",passed,total,disk and "detected" or "unavailable")
+        systemLabel.Text=header..table.concat(result,"\n")
+        systemLabel.Size=UDim2.new(1,-7,0,260)
+        record(string.format("UI system check %d/%d (not a gameplay test)",passed,total),passed~=total)
+    end
+    v45.systemCheck=systemCheck
+    button("RUN SYSTEM CHECK",systemCheck)
+
+    -- Language switch. Stable preference and catalog identifiers are never translated.
+    -- UI labels and new help text are localized; free-form logs and player names remain intact.
+    info("LANGUAGE",26)
+    local languageButton=button("LANGUAGE: EN",function()
+        settings.Language=settings.Language=="EN" and "ES" or "EN"
+        refreshControls()
+    end)
+    info("CHANGELOG",26)
+    local changelog=info("V4.7 | HUD, camera, lighting, presets, ping graph, session history, fonts, tabs, backup, sounds, animations.\nV4.5 | Dashboard, Safe Mode, quick access, resize, compact mode, touch, JSON exchange, Undo/Redo, Crosshair V2, alerts, reports, System Check, EN/ES.\nV4.4 | Profiles, favorites, search, performance graph, themes.\nV4.3 | Diagnostics, independent selectors, themes and Lua syntax.\nV4.2 | Independent selectors.\nV4.1 | Ragebot.\nV4.0 | Original hub.",225)
+    table.insert(refreshers,function()
+        languageButton.Text="LANGUAGE: "..settings.Language
+        changelog.Text=settings.Language=="ES" and "V4.7 | HUD, camara, iluminacion, graficos, fuentes, pestanas, copias, sonidos y animaciones.\nV4.5 | Inicio, modo seguro, acceso rapido, tamano, modo compacto, tactil, JSON, deshacer/rehacer, mira V2, alertas, informes, revision del sistema y EN/ES.\nV4.4 | Perfiles, favoritos, busqueda, grafico y temas.\nV4.3 | Diagnostico, selectores, temas y sintaxis Lua.\nV4.2 | Selectores independientes.\nV4.1 | Ragebot.\nV4.0 | Hub original." or "V4.7 | HUD, camera, lighting, graphs, fonts, tabs, backup, sounds and animations.\nV4.5 | Dashboard, Safe Mode, quick access, resize, compact mode, touch, JSON exchange, Undo/Redo, Crosshair V2, alerts, reports, System Check, EN/ES.\nV4.4 | Profiles, favorites, search, performance graph, themes.\nV4.3 | Diagnostics, independent selectors, themes and Lua syntax.\nV4.2 | Independent selectors.\nV4.1 | Ragebot.\nV4.0 | Original hub."
+    end)
+    local es={
+        ["HUD EDITOR"]="EDITOR HUD",["PING HISTORY"]="HISTORIAL PING",["SESSION HISTORY"]="HISTORIAL SESIONES",["CONFIG BACKUP / RECOVERY"]="COPIA / RECUPERACION",["CUSTOM FONTS"]="TIPOGRAFIAS",["CUSTOM TABS"]="PESTANAS",["UI Animations"]="Animaciones UI",["Loading Screen"]="Pantalla de carga",["Auto Diagnostics"]="Diagnostico automatico",["RGB Crosshair"]="Mira RGB",["Home"]="Inicio",["Main"]="Principal",["Visuals"]="Visual",["Stats"]="Datos",["Menu"]="Menu",["Settings"]="Ajustes",["Search"]="Buscar",["Favorites"]="Favoritos",
+        ["CAMERA SETTINGS"]="AJUSTES DE CAMARA",["Custom Camera FOV"]="FOV de camara",["Camera FOV value"]="Angulo FOV",["RESET CAMERA FOV"]="RESTAURAR FOV",["DASHBOARD"]="INICIO",["SAFE MODE"]="MODO SEGURO",["OPEN FAVORITES"]="ABRIR FAVORITOS",["OPEN PERFORMANCE"]="ABRIR RENDIMIENTO",["OPEN VISUAL SETTINGS"]="AJUSTES VISUALES",["OPEN SETTINGS"]="ABRIR AJUSTES",["OPEN SEARCH"]="ABRIR BUSQUEDA",["OPEN HUB"]="ABRIR HUB",
+        ["WINDOW & ACCESSIBILITY"]="VENTANA Y ACCESIBILIDAD",["Quick Access"]="Acceso rapido",["Compact Mode"]="Modo compacto",["Menu width"]="Ancho del menu",["Menu height"]="Alto del menu",["RESET WINDOW SIZE"]="RESTAURAR TAMANO",
+        ["CUSTOM CROSSHAIR V2"]="MIRA PERSONALIZADA V2",["CROSSHAIR SHAPE"]="FORMA DE MIRA",["Crosshair thickness"]="Grosor de mira",["Crosshair gap"]="Separacion de mira",["Crosshair opacity"]="Opacidad de mira",["RESET CROSSHAIR V2"]="RESTAURAR MIRA V2",
+        ["CONFIG EXPORT / IMPORT"]="EXPORTAR / IMPORTAR CONFIG",["EXPORT VISUAL CONFIG"]="EXPORTAR CONFIG VISUAL",["IMPORT VISUAL CONFIG"]="IMPORTAR CONFIG VISUAL",["CLEAR CONFIG TEXT"]="BORRAR TEXTO CONFIG",["PREFERENCE HISTORY"]="HISTORIAL DE AJUSTES",["UNDO PREFERENCES"]="DESHACER AJUSTES",["REDO PREFERENCES"]="REHACER AJUSTES",["CLEAR PREFERENCE HISTORY"]="BORRAR HISTORIAL",["Undo"]="Deshacer",["Redo"]="Rehacer",
+        ["PERFORMANCE ALERTS"]="ALERTAS DE RENDIMIENTO",["Performance Alerts"]="Alertas de rendimiento",["Low FPS threshold"]="Umbral FPS bajos",["High ping threshold"]="Umbral ping alto",["Alerts"]="Alertas",["SESSION REPORT"]="INFORME DE SESION",["GENERATE SESSION REPORT"]="GENERAR INFORME",["CLEAR SESSION REPORT"]="BORRAR INFORME",
+        ["SYSTEM CHECK"]="REVISION DEL SISTEMA",["RUN SYSTEM CHECK"]="REVISAR SISTEMA",["LANGUAGE"]="IDIOMA",["CHANGELOG"]="HISTORIAL DE VERSIONES",
+        ["CLEAR TARGET"]="BORRAR OBJETIVO",["CLEAR RAGEBOT TARGET"]="BORRAR OBJETIVO RAGEBOT",["TARGET"]="OBJETIVO",["RAGEBOT TARGET"]="OBJETIVO RAGEBOT",["FLY SPEED"]="VELOCIDAD VUELO",
+        ["Show FOV"]="Mostrar FOV",["FOV radius"]="Radio FOV",["FOV Color"]="Color FOV",["Crosshair"]="Mira",["Crosshair size"]="Tamano mira",["Crosshair Color"]="Color mira",["RGB Border"]="Borde RGB",["Menu opacity"]="Opacidad menu",["THEME"]="TEMA",["MINIMIZE"]="MINIMIZAR",["SAVE VISUAL SETTINGS"]="GUARDAR AJUSTES VISUALES",["RESET SETTINGS"]="RESTAURAR AJUSTES",["CLOSE EVERYTHING"]="CERRAR TODO",
+        ["KEYBINDS"]="ATAJOS",["SHOW MENU"]="MOSTRAR MENU",["RAGEBOT MANUAL"]="RAGEBOT MANUAL",["RESET KEYBINDS"]="RESTAURAR ATAJOS",["TEST MODE"]="MODO PRUEBAS",["TEST MODE (STUDIO ONLY)"]="MODO PRUEBAS (STUDIO)",["RUN UI SELF-TEST"]="PROBAR INTERFAZ",
+        ["PERFORMANCE"]="RENDIMIENTO",["DIAGNOSTICS"]="DIAGNOSTICO",["REFRESH DIAGNOSTICS"]="ACTUALIZAR DIAGNOSTICO",["CLEAR LOG"]="BORRAR REGISTRO",["LOG: OLDER"]="REGISTRO: ANTERIOR",["LOG: NEWER"]="REGISTRO: SIGUIENTE",["LOG: ALL / ERRORS"]="REGISTRO: TODO / ERRORES",["ADVANCED STATS"]="ESTADISTICAS AVANZADAS",["RESET PERFORMANCE STATS"]="REINICIAR ESTADISTICAS",["Session"]="Sesion",["Memory"]="Memoria",
+        ["CUSTOM THEME / UI"]="TEMA PERSONALIZADO / UI",["UI scale"]="Escala UI",["Background HEX (#RRGGBB)"]="Fondo HEX (#RRGGBB)",["Button HEX (#RRGGBB)"]="Boton HEX (#RRGGBB)",["Accent HEX (#RRGGBB)"]="Acento HEX (#RRGGBB)",["APPLY CUSTOM THEME"]="APLICAR TEMA",["CUSTOM HUD"]="HUD PERSONALIZADO",["Performance HUD"]="HUD de rendimiento",["HUD POSITION"]="POSICION HUD",["HUD scale"]="Escala HUD",["V4.5 PREFERENCES"]="PREFERENCIAS V4.5",["Performance Mode"]="Modo rendimiento",["Notifications"]="Notificaciones",["Auto Save"]="Autoguardado",
+        ["VISUAL PROFILES (3 SLOTS)"]="PERFILES VISUALES (3)",["SAVE PROFILE"]="GUARDAR PERFIL",["LOAD PROFILE"]="CARGAR PERFIL",["DELETE PROFILE"]="BORRAR PERFIL",["PREVIOUS PAGE"]="PAGINA ANTERIOR",["NEXT PAGE"]="PAGINA SIGUIENTE",["CLEAR FAVORITES"]="BORRAR FAVORITOS",["FAVORITES | up to 20 shortcuts"]="FAVORITOS | hasta 20 accesos",["SEARCH ALL CONTROLS"]="BUSCAR CONTROLES",
+        ["Search functions..."]="Buscar funciones...",["Profile name"]="Nombre del perfil",["Paste visual configuration JSON here"]="Pega aqui el JSON de ajustes",["Session report will appear here"]="El informe aparecera aqui",
+        ["Drag the title to move; drag the lower-right handle to resize. Touch and mouse supported."]="Arrastra el titulo para mover o la esquina inferior derecha para redimensionar. Raton y pantalla tactil.",
+        ["Circle and diamond use size and thickness; gap applies to cross and T. Visual overlays are hidden in Safe Mode."]="Circulo y rombo usan tamano y grosor; la separacion afecta a cruz y T. El modo seguro oculta las miras.",
+        ["Only visual preferences and UI shortcuts are exported. No scripts or active gameplay state."]="Solo se exportan ajustes visuales y atajos. No se exportan scripts ni funciones activas.",
+        ["30 edits per direction, grouped during slider movement. History is session-only. Auto Save is not changed by Undo or Import."]="30 cambios por direccion, agrupados al arrastrar. Historial de esta sesion. Deshacer e importar respetan el autoguardado.",
+        ["Report uses local measurements since launch or the last statistics reset. No game outcomes are recorded."]="El informe usa mediciones locales desde el inicio o ultimo reinicio de estadisticas. No registra resultados de juego.",
+        ["Run checks for interface and preferences. No gameplay or executor validation."]="Comprueba la interfaz y preferencias. No valida el juego ni el ejecutor.",
+        ["JSON ready. Select and copy the text manually."]="JSON preparado. Selecciona y copia el texto manualmente.",
+        ["Visual configuration imported. Undo available."]="Configuracion visual importada. Puedes deshacer.",["Configuration unchanged"]="Configuracion sin cambios",["Nothing to undo"]="Nada que deshacer",["Nothing to redo"]="Nada que rehacer",["Preferences restored"]="Ajustes restaurados",
+        ["Pauses RGB border and refreshes graph, diagnostics and HUD less often. Does not change game graphics or combat settings."]="Pausa el borde RGB y reduce la frecuencia del grafico, diagnostico y HUD. No cambia los graficos del juego.",
+        ["Auto Save writes changed visual preferences only, after they have settled. No combat toggles or target selections are saved."]="Autoguardado conserva solo los ajustes visuales cuando se estabilizan. No guarda funciones activas ni objetivos."
+    }
+    local en={
+        ["FPS: promedio local de renderizado. Ping: estadistica de red si Roblox la facilita."]="FPS: local render average. Ping: network statistic when available from Roblox.",
+        ["Selecciona un atajo para cambiarlo. Guardar conserva los cambios."]="Select a shortcut to edit it. Save to preserve changes.",
+        ["Prueba de interfaz y configuracion en Studio. No prueba la API de RIVALS ni del executor."]="Studio interface and configuration test. Does not test RIVALS or executor APIs.",
+        ["Guarda preferencias visuales y atajos; nunca activa funciones de juego al cargar. JSON depende de la API local disponible."]="Saves visual preferences and shortcuts; never enables gameplay on load. JSON requires a local file API."
+    }
+    local function translate(value)
+        local map=settings.Language=="ES" and es or en
+        local exact=map[value]
+        if exact then return exact end
+        -- Translate only leading known labels, not arbitrary content or player names.
+        local prefix,suffix=value:match("^(.-)(%s*:%s*.*)$")
+        if prefix and map[prefix] then return map[prefix]..suffix end
+        return value
+    end
+    local localized=setmetatable({},{__mode="k"})
+    local function localizeObject(obj,property)
+        local properties=localized[obj]
+        if not properties then properties={};localized[obj]=properties end
+        local state=properties[property]
+        if not state then state={};properties[property]=state end
+        local current=obj[property]
+        if current~=state.rendered then state.raw=current end
+        if state.raw==nil then state.raw=current end
+        local rendered=translate(state.raw)
+        state.rendered=rendered
+        if current~=rendered then obj[property]=rendered end
+    end
+    local function watchObject(obj)
+        local property
+        if obj:IsA("TextBox") then property="PlaceholderText"
+        elseif obj:IsA("TextButton") or obj:IsA("TextLabel") then property="Text" end
+        if not property then return end
+        -- Player dropdown choices and arbitrary event logs must retain their literal text.
+        if obj==logLabel or obj==diagLabel or obj.Parent and obj.Parent.Name=="PlayerDropdown" then return end
+        if localized[obj] then return end
+        localizeObject(obj,property)
+        connect(obj:GetPropertyChangedSignal(property),function() localizeObject(obj,property) end)
+    end
+    v47.watchObject=watchObject
+    for _,obj in ipairs(gui:GetDescendants()) do watchObject(obj) end
+    -- Controls are built once. Runtime dropdown player names deliberately stay untouched.
+    local previousLanguage=settings.Language
+    table.insert(refreshers,function()
+        if previousLanguage~=settings.Language then
+            previousLanguage=settings.Language
+            for obj,properties in pairs(localized) do
+                if obj.Parent then for property in pairs(properties) do localizeObject(obj,property) end end
+            end
+        end
+    end)
+
+    function v45.tick()
+        v45.observe(false)
+        if frame.Visible and selectedTab=="Settings" then historyStatus() end
+        local ping=parsePing()
+        if ping then
+            v45.pingCount=v45.pingCount+1
+            v45.pingTotal=v45.pingTotal+ping
+            v45.pingMin=math.min(v45.pingMin or ping,ping)
+            v45.pingMax=math.max(v45.pingMax or ping,ping)
+        end
+        if settings.PerformanceAlerts then
+            local low=v44.lastFps~=nil and v44.lastFps<settings.AlertFPS
+            local high=ping~=nil and ping>settings.AlertPing
+            checkAlert("fps",low,string.format("Low FPS: %.0f",v44.lastFps or 0))
+            checkAlert("ping",high,string.format("High ping: %.0f ms",ping or 0))
+            if frame.Visible and selectedTab=="Stats" then
+                alertLabel.Text=string.format("Alerts: ON | FPS %s | Ping %s",low and "LOW" or "OK",ping==nil and "N/A" or (high and "HIGH" or "OK"))
+            end
+        else
+            if next(v45.alerts) then clearTable(v45.alerts) end
+            if frame.Visible and selectedTab=="Stats" then alertLabel.Text="Alerts: OFF" end
+        end
+        v45.refreshDashboard()
+    end
+    refreshQuickAccess()
+    v45.refreshDashboard()
+end
+
+
+-- V4.7: native visual tools and UI extensions.
+-- Scene controls are opt-in, Studio-only and never stored as active preferences.
+do
+    local Lighting = game:GetService("Lighting")
+    local TweenService = game:GetService("TweenService")
+    local SoundService = game:GetService("SoundService")
+    local scene = {zoom=false, lighting=false, fullbright=false, correction=false, cinema=false}
+    local savedLighting, appliedLighting = {}, {}
+    local zoomSaved, zoomApplied, correction, shot
+    local sceneRefresh = {}
+    local function connect(signal, callback)
+        table.insert(connections, signal:Connect(function(...)
+            if not active then return end
+            local ok, err=pcall(callback,...)
+            if not ok then record("V4.7 UI: "..tostring(err),true) end
+        end))
+    end
+    local function allowScene()
+        return RunService:IsStudio() and not v45.safe and not testMode and active
+    end
+    local function sceneToggle(key,label)
+        local control=button(label,function()
+            if not scene[key] and not allowScene() then
+                record("Scene controls: use Studio play test, turn Safe Mode and Test Mode off")
+                if v44.notify then v44.notify("Studio play test only; exit Safe / Test Mode first") end
+                return
+            end
+            scene[key]=not scene[key]
+            refreshControls()
+        end)
+        sceneRefresh[#sceneRefresh+1]=function()
+            control.Text=label..(scene[key] and " : ON" or " : OFF")
+            control.BackgroundColor3=scene[key] and theme().on or theme().button
+        end
+        return control
+    end
+    -- Restore only properties still matching our last write, so unrelated edits survive.
+    local function lightingProperty(key,value)
+        if value==nil then
+            if appliedLighting[key]~=nil then
+                if Lighting[key]==appliedLighting[key] then Lighting[key]=savedLighting[key] end
+                savedLighting[key],appliedLighting[key]=nil,nil
+            end
+        elseif appliedLighting[key]~=value then
+            if appliedLighting[key]==nil or Lighting[key]~=appliedLighting[key] then savedLighting[key]=Lighting[key] end
+            Lighting[key]=value
+            appliedLighting[key]=Lighting[key]
+        end
+    end
+    local function setZoomRange(minimum,maximum)
+        -- Set in a safe order even when both existing limits are lower/higher.
+        me.CameraMinZoomDistance=0.5
+        me.CameraMaxZoomDistance=maximum
+        me.CameraMinZoomDistance=minimum
+    end
+    local function restoreZoom()
+        if zoomSaved and zoomApplied then
+            if me.CameraMinZoomDistance==zoomApplied.min and me.CameraMaxZoomDistance==zoomApplied.max then
+                setZoomRange(zoomSaved.min,zoomSaved.max)
+            end
+        end
+        zoomSaved,zoomApplied=nil,nil
+    end
+    local function stopShot()
+        if not shot then return end
+        local old=shot
+        shot=nil
+        if old.cam and old.cam.Parent and old.cam.CameraType==Enum.CameraType.Scriptable then
+            if old.last and old.cam.CFrame==old.last then old.cam.CFrame=old.original end
+            old.cam.CameraType=old.kind
+        end
+    end
+    function v47.stopScene()
+        for k in pairs(scene) do scene[k]=false end
+        local function restore(fn,...)
+            local ok,err=pcall(fn,...)
+            if not ok then record("Scene restoration: "..tostring(err),true) end
+        end
+        restore(restoreZoom)
+        restore(stopShot)
+        for _,key in ipairs({"Brightness","ClockTime","Ambient","OutdoorAmbient","GlobalShadows"}) do restore(lightingProperty,key,nil) end
+        if correction then restore(function() correction:Destroy() end);correction=nil end
+        for _,refresh in ipairs(sceneRefresh) do refresh() end
+    end
+    function v47.applyScene()
+        if not allowScene() then
+            if scene.zoom or scene.lighting or scene.fullbright or scene.correction or scene.cinema or zoomSaved or next(appliedLighting) or correction or shot then v47.stopScene() end
+            return
+        end
+        local ok,err=pcall(function()
+            if scene.zoom then
+                local target=settings.ZoomDistance
+                if not zoomSaved then zoomSaved={min=me.CameraMinZoomDistance,max=me.CameraMaxZoomDistance} end
+                if not zoomApplied or zoomApplied.max~=target then
+                    setZoomRange(target,target)
+                    zoomApplied={min=me.CameraMinZoomDistance,max=me.CameraMaxZoomDistance}
+                end
+            else restoreZoom() end
+            lightingProperty("Brightness",scene.fullbright and 3 or (scene.lighting and settings.SceneBrightness or nil))
+            lightingProperty("ClockTime",scene.lighting and settings.SceneHour or nil)
+            lightingProperty("Ambient",scene.fullbright and Color3.fromRGB(180,180,180) or nil)
+            lightingProperty("OutdoorAmbient",scene.fullbright and Color3.fromRGB(180,180,180) or nil)
+            -- false is an explicit value, not a missing value in Lua.
+            if scene.fullbright then lightingProperty("GlobalShadows",false) else lightingProperty("GlobalShadows",nil) end
+            if scene.correction then
+                if not correction then correction=Instance.new("ColorCorrectionEffect");correction.Name="PrivateHubV47Preview";correction.Parent=Lighting end
+                correction.Brightness=settings.CCBr/100
+                correction.Contrast=settings.CCContrast/100
+                correction.Saturation=settings.CCSaturation/100
+            elseif correction then correction:Destroy();correction=nil end
+            if scene.cinema then
+                local cam=workspace.CurrentCamera
+                if shot and cam~=shot.cam then stopShot();scene.cinema=false end
+                if scene.cinema and not shot and cam then
+                    shot={cam=cam,kind=cam.CameraType,original=cam.CFrame,elapsed=0,seconds=settings.CinemaSeconds,angle=math.rad(settings.CinemaAngle)}
+                    cam.CameraType=Enum.CameraType.Scriptable
+                    shot.last=cam.CFrame
+                end
+            else stopShot() end
+        end)
+        if not ok then record("Scene: "..tostring(err),true);v47.stopScene() end
+        for _,refresh in ipairs(sceneRefresh) do refresh() end
+    end
+    container=pages.Main
+    info("V4.7 CAMERA / STUDIO",26)
+    info("Use only in your own Studio play test. Scene changes are local and restored on exit. Safe Mode and Test Mode must be off.",74)
+    sceneToggle("zoom","Custom Camera Zoom")
+    slider("ZoomDistance","Camera zoom distance",1,50,1," studs")
+    sceneToggle("cinema","Cinematic Mode")
+    slider("CinemaSeconds","Pan duration",5,30,1," s")
+    slider("CinemaAngle","Pan angle",5,45,5," deg")
+    info("Cinematic Mode is a smooth camera pan from the current view, ending automatically at its original view.",62)
+    button("RESTORE CAMERA AND SCENE",function() settings.CustomCameraFOV=false;styleToggle("CustomCameraFOV");v47.stopScene();refreshControls() end)
+    connect(workspace:GetPropertyChangedSignal("CurrentCamera"),function() v47.applyScene() end)
+    container=pages.Visuals
+    info("V4.7 SCENE PREVIEW / STUDIO",26)
+    sceneToggle("lighting","Custom Lighting")
+    slider("SceneBrightness","Lighting brightness",0,5,1,"")
+    slider("SceneHour","Lighting hour",0,23,1," h")
+    sceneToggle("fullbright","Fullbright (Studio)")
+    sceneToggle("correction","Color Correction")
+    slider("CCBr","Color brightness",-100,100,5,"%")
+    slider("CCContrast","Color contrast",-100,100,5,"%")
+    slider("CCSaturation","Color saturation",-100,100,5,"%")
+    button("RESTORE SCENE",function() v47.stopScene();refreshControls() end)
+    -- Crosshair presets contain only visual parameters; no gameplay or camera state.
+    info("CROSSHAIR PRESETS / RGB",26)
+    visualToggle("RGBCrosshair","RGB Crosshair")
+    slider("RGBSpeed","RGB crosshair speed",25,200,25,"%")
+    local presetSlot=1
+    local presetButton
+    local function presetRefresh()
+        presetButton.Text="CROSSHAIR PRESET "..presetSlot..(settings["CrosshairPreset"..presetSlot]=="" and ": EMPTY" or ": SAVED")
+    end
+    presetButton=button("CROSSHAIR PRESET",function() presetSlot=presetSlot%3+1;presetRefresh() end)
+    table.insert(refreshers,presetRefresh)
+    button("SAVE CROSSHAIR PRESET",function() settings["CrosshairPreset"..presetSlot]=v47.encodePreset(normalizedPreferences(settings));refreshControls() end)
+    button("LOAD CROSSHAIR PRESET",function()
+        local p=v47.parsePreset(settings["CrosshairPreset"..presetSlot])
+        if not p then v44.notify("Crosshair preset is empty");return end
+        for k,v in pairs(p) do settings[k]=v end
+        refreshControls()
+    end)
+    button("DELETE CROSSHAIR PRESET",function() settings["CrosshairPreset"..presetSlot]="";refreshControls() end)
+    local function colorCrosshair(color)
+        for _,line in ipairs(crossLines) do line.BackgroundColor3=color end
+        local dot=crosshair:FindFirstChild("CenterDot")
+        if dot then dot.BackgroundColor3=color end
+        local outline=crosshair:FindFirstChild("Outline")
+        local st=outline and outline:FindFirstChildOfClass("UIStroke")
+        if st then st.Color=color end
+    end
+    local function restoreCrossColor() colorCrosshair(palette[settings.CrosshairColor][2]) end
+    -- Ping history: real samples, gaps when Roblox does not expose ping.
+    container=pages.Stats
+    info("PING HISTORY",26)
+    local pingCaption=info("Ping history: waiting for samples",42)
+    local pingGraph=Instance.new("Frame")
+    layoutOrder=layoutOrder+1;pingGraph.LayoutOrder=layoutOrder
+    pingGraph.Size=UDim2.new(1,-7,0,110);pingGraph.ClipsDescendants=true;pingGraph.BorderSizePixel=0
+    themePart(pingGraph,"BackgroundColor3","holder");pingGraph.ZIndex=4;pingGraph.Parent=container
+    Instance.new("UICorner",pingGraph).CornerRadius=UDim.new(0,7)
+    local pingHistory,bars={},{}
+    for i=1,48 do
+        local bar=Instance.new("Frame");bar.AnchorPoint=Vector2.new(0,1)
+        bar.Position=UDim2.new((i-1)/48,1,1,-2);bar.Size=UDim2.new(1/48,-2,0,0)
+        bar.BorderSizePixel=0;bar.Visible=false;bar.ZIndex=5
+        themePart(bar,"BackgroundColor3","accent");bar.Parent=pingGraph;bars[i]=bar
+    end
+    local function drawPing()
+        if not frame.Visible or selectedTab~="Stats" then return end
+        local max,count=50,0
+        for _,sample in ipairs(pingHistory) do if sample then max=math.max(max,sample);count=count+1 end end
+        max=math.ceil(max/50)*50
+        pingCaption.Text=string.format("PING HISTORY: %d/48 valid | 0-%d ms | %s",count,max,v44.lastPing)
+        local offset=48-#pingHistory
+        for i,b in ipairs(bars) do
+            local sample=pingHistory[i-offset];b.Visible=type(sample)=="number"
+            if b.Visible then b.Size=UDim2.new(1/48,-2,0,math.max(1,math.floor(106*clamp(sample/max,0,1)))) end
+        end
+    end
+    function v47.resetPing() clearTable(pingHistory);drawPing() end
+    -- Four independent HUD widgets. X/Y are normalized screen coordinates.
+    container=pages.Menu
+    info("HUD EDITOR",26)
+    visualToggle("HUDEditor","Independent HUD widgets")
+    info("Turn on Performance HUD and Independent HUD widgets. Drag each indicator or adjust its X/Y position here.",66)
+    local widgets={}
+    local function duration(seconds)
+        seconds=math.max(0,math.floor(seconds))
+        return string.format("%02d:%02d:%02d",math.floor(seconds/3600),math.floor(seconds/60)%60,seconds%60)
+    end
+    local hudDrag
+    for _,name in ipairs({"FPS","Ping","Memory","Session"}) do
+        local k=name
+        visualToggle("HUDShow"..k,"HUD "..k)
+        slider("HUD"..k.."X",k.." horizontal position",0,100,1,"%")
+        slider("HUD"..k.."Y",k.." vertical position",0,100,1,"%")
+        local widget=Instance.new("TextLabel")
+        widget.Name="V47HUD"..k;widget.Size=UDim2.fromOffset(148,32);widget.AnchorPoint=Vector2.new(0.5,0.5)
+        widget.TextSize=12;widget.Font=Enum.Font.GothamBold;widget.TextColor3=Color3.new(1,1,1)
+        widget.Active=true;widget.TextTruncate=Enum.TextTruncate.AtEnd;widget.ZIndex=8;widget.Visible=false
+        widget.BackgroundTransparency=0.15;themePart(widget,"BackgroundColor3","holder");widget.Parent=gui
+        Instance.new("UICorner",widget).CornerRadius=UDim.new(0,6);widgets[k]=widget
+        connect(widget.InputBegan,function(input)
+            if not frame.Visible or hudDrag then return end
+            if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
+                hudDrag={input=input,key=k,start=input.Position,originX=settings["HUD"..k.."X"],originY=settings["HUD"..k.."Y"]}
+            end
+        end)
+    end
+    local function refreshWidgets()
+        local cam=workspace.CurrentCamera
+        local screen=cam and cam.ViewportSize or gui.AbsoluteSize
+        if screen.X<=0 or screen.Y<=0 then return end
+        local base=gui:FindFirstChild("V44PerformanceHUD")
+        if base and settings.HUDEditor then base.Visible=false end
+        local scale=settings.HUDScale/100
+        local w,h=math.min(screen.X,148*scale),math.min(screen.Y,32*scale)
+        local values={FPS=v44.lastFps and string.format("FPS: %.0f",v44.lastFps) or "FPS: --",Ping=v44.lastPing,Memory=v44.lastMemory,Session="Session: "..duration(os.clock()-v44.started)}
+        for key,obj in pairs(widgets) do
+            obj.Visible=settings.HUDEnabled and settings.HUDEditor and settings["HUDShow"..key]
+            if obj.Visible then
+                obj.Size=UDim2.fromOffset(w,h)
+                local x=clamp(screen.X*settings["HUD"..key.."X"]/100,w/2,screen.X-w/2)
+                local y=clamp(screen.Y*settings["HUD"..key.."Y"]/100,h/2,screen.Y-h/2)
+                obj.Position=UDim2.fromOffset(x,y);obj.Text=values[key]
+            end
+        end
+    end
+    connect(UIS.InputChanged,function(input)
+        if not hudDrag then return end
+        local d=hudDrag
+        if not ((d.input.UserInputType==Enum.UserInputType.Touch and d.input==input) or (d.input.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseMovement)) then return end
+        local cam=workspace.CurrentCamera;if not cam then return end
+        local screen=cam.ViewportSize;if screen.X<=0 or screen.Y<=0 then return end
+        local delta=input.Position-d.start
+        settings["HUD"..d.key.."X"]=clamp(math.floor(d.originX+100*delta.X/screen.X+0.5),0,100)
+        settings["HUD"..d.key.."Y"]=clamp(math.floor(d.originY+100*delta.Y/screen.Y+0.5),0,100)
+        refreshWidgets()
+    end)
+    connect(UIS.InputEnded,function(input)
+        if hudDrag and (input==hudDrag.input or (hudDrag.input.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseButton1)) then hudDrag=nil;refreshControls() end
+    end)
+    connect(UIS.WindowFocusReleased,function() if hudDrag then hudDrag=nil;refreshControls() end end)
+    button("RESET HUD WIDGETS",function()
+        for _,k in ipairs({"FPS","Ping","Memory","Session"}) do
+            for _,suffix in ipairs({"X","Y"}) do local key="HUD"..k..suffix;settings[key]=defaults[key] end
+            settings["HUDShow"..k]=true
+        end
+        refreshControls()
+    end)
+    local previousHUD=v44.refreshHUD
+    function v44.refreshHUD() previousHUD();refreshWidgets() end
+    -- Font styles preserve each original font and baseline size.
+    info("CUSTOM FONTS",26)
+    local fonts={"Original","Gotham","Arial","SourceSans"}
+    local fontButton
+    fontButton=button("CUSTOM FONT",function() settings.FontStyle=settings.FontStyle%#fonts+1;refreshControls() end)
+    slider("FontScale","Font size",80,130,5,"%")
+    local fontBase=setmetatable({},{__mode="k"})
+    local previousFont,previousSize
+    local function refreshFont()
+        fontButton.Text="CUSTOM FONT: "..fonts[settings.FontStyle]
+        if previousFont==settings.FontStyle and previousSize==settings.FontScale then return end
+        previousFont,previousSize=settings.FontStyle,settings.FontScale
+        for _,obj in ipairs(gui:GetDescendants()) do
+            if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+                if not fontBase[obj] then fontBase[obj]={font=obj.Font,size=obj.TextSize} end
+                local base=fontBase[obj]
+                local bold=base.font==Enum.Font.GothamBold or base.font==Enum.Font.SourceSansBold or base.font==Enum.Font.ArialBold
+                local font=base.font
+                if settings.FontStyle==2 then font=bold and Enum.Font.GothamBold or Enum.Font.Gotham
+                elseif settings.FontStyle==3 then font=bold and Enum.Font.ArialBold or Enum.Font.Arial
+                elseif settings.FontStyle==4 then font=bold and Enum.Font.SourceSansBold or Enum.Font.SourceSans end
+                obj.Font=font;obj.TextSize=math.max(8,math.floor(base.size*settings.FontScale/100+0.5))
+            end
+        end
+    end
+    table.insert(refreshers,refreshFont)
+    info("CUSTOM TABS",26)
+    local tabPick=1
+    local tabOrderButton,tabOrderLabel
+    local function orderedTabs()
+        local list={};for key in v47.normalizeOrder(settings.TabOrder):gmatch("[^,]+") do list[#list+1]=key end;return list
+    end
+    local function refreshTabs()
+        local list=orderedTabs()
+        for i,name in ipairs(list) do tabButtons[name].LayoutOrder=i end
+        tabOrderButton.Text="SELECT TAB: "..list[tabPick]
+        tabOrderLabel.Text=table.concat(list," > ")
+    end
+    tabOrderButton=button("SELECT TAB",function() tabPick=tabPick%#tabNames+1;refreshTabs() end)
+    local function moveTab(delta)
+        local list=orderedTabs();local nextIndex=clamp(tabPick+delta,1,#list)
+        list[tabPick],list[nextIndex]=list[nextIndex],list[tabPick];tabPick=nextIndex
+        settings.TabOrder=table.concat(list,",");refreshControls()
+    end
+    button("MOVE TAB LEFT",function() moveTab(-1) end)
+    button("MOVE TAB RIGHT",function() moveTab(1) end)
+    button("RESET TAB ORDER",function() settings.TabOrder=defaults.TabOrder;tabPick=1;refreshControls() end)
+    tabOrderLabel=info("",56);table.insert(refreshers,refreshTabs)
+    -- Interface frequency limits RGB decoration only, never actual game FPS.
+    info("UI PERFORMANCE / ANIMATION",26)
+    slider("InterfaceHz","UI decoration FPS limit",5,60,5," Hz")
+    visualToggle("UIAnimations","UI Animations")
+    slider("AnimationSpeed","Animation speed",25,200,25,"%")
+    visualToggle("LoadingScreen","Loading Screen")
+    info("Loading Screen applies on next launch. UI FPS limit throttles RGB effects, not Roblox's rendering.",65)
+    -- Notification history and optional user-provided Roblox audio asset.
+    container=pages.Settings
+    info("NOTIFICATION CENTER",26)
+    local noticeLog={}
+    local noticeLabel=info("No notifications yet",180)
+    local function refreshNotices()
+        local out={}
+        for i=#noticeLog,math.max(1,#noticeLog-7),-1 do out[#out+1]=noticeLog[i] end
+        noticeLabel.Text=#out>0 and table.concat(out,"\n") or "No notifications yet"
+    end
+    button("CLEAR NOTIFICATIONS",function() clearTable(noticeLog);refreshNotices() end)
+    info("CUSTOM SOUNDS",26)
+    visualToggle("InterfaceSound","Interface sounds")
+    slider("SoundVolume","Interface sound volume",0,100,5,"%")
+    local soundInput=Instance.new("TextBox");layoutOrder=layoutOrder+1;soundInput.LayoutOrder=layoutOrder
+    soundInput.Size=UDim2.new(1,-7,0,36);soundInput.PlaceholderText="Approved Roblox audio asset ID (digits)"
+    soundInput.Text=settings.SoundAsset;soundInput.ClearTextOnFocus=false;soundInput.TextSize=12;soundInput.Font=Enum.Font.Gotham
+    soundInput.TextColor3=Color3.new(1,1,1);soundInput.ZIndex=4;themePart(soundInput,"BackgroundColor3","holder");soundInput.Parent=container
+    Instance.new("UICorner",soundInput).CornerRadius=UDim.new(0,7)
+    local sound=Instance.new("Sound");sound.Name="PrivateHubV47Notification";sound.Parent=SoundService
+    local function playSound(force)
+        if not (force or settings.InterfaceSound) or settings.SoundAsset=="" then return end
+        sound.SoundId="rbxassetid://"..settings.SoundAsset;sound.Volume=settings.SoundVolume/100
+        sound:Stop();sound:Play()
+    end
+    button("APPLY SOUND ID",function()
+        local text=soundInput.Text:match("^%s*(%d*)%s*$")
+        if not text or #text>18 then v44.notify("Invalid audio asset ID");return end
+        settings.SoundAsset=text;refreshControls();v44.notify("Audio asset updated")
+    end)
+    button("PREVIEW SOUND",function() playSound(true) end)
+    info("Use an audio asset that your own experience is permitted to play. Roblox controls asset availability.",60)
+    table.insert(refreshers,function() if not soundInput:IsFocused() then soundInput.Text=settings.SoundAsset end end)
+    local oldNotify=v44.notify
+    local toastTween
+    function v44.notify(text)
+        if not active or not settings.Notifications then return end
+        oldNotify(text)
+        local stamp=os.date("%H:%M:%S")
+        noticeLog[#noticeLog+1]=stamp.." | "..tostring(text):gsub("[%c]"," "):sub(1,120)
+        if #noticeLog>50 then table.remove(noticeLog,1) end
+        refreshNotices()
+        local toast=gui:FindFirstChild("V44Notification")
+        if toastTween then toastTween:Cancel();toastTween=nil end
+        if toast then
+            toast.BackgroundTransparency=0;toast.TextTransparency=0
+            if settings.UIAnimations and not settings.PerformanceMode then
+                toast.BackgroundTransparency=1;toast.TextTransparency=1
+                toastTween=TweenService:Create(toast,TweenInfo.new(0.18*100/settings.AnimationSpeed),{BackgroundTransparency=0,TextTransparency=0})
+                toastTween:Play()
+            end
+        end
+        local ok,err=pcall(playSound,false);if not ok then record("Audio: "..tostring(err),true) end
+    end
+    -- Bounded session history for the same running Roblox environment.
+    container=pages.Stats
+    info("SESSION HISTORY",26)
+    local sessions={}
+    if type(_G.PrivateHubV47CombinedSessions or _G.PrivateHubV47VisualSessions)=="table" then
+        local source=_G.PrivateHubV47CombinedSessions or _G.PrivateHubV47VisualSessions
+        for i=math.max(1,#source-19),#source do
+            if type(source[i])=="string" then sessions[#sessions+1]=source[i]:sub(1,240) end
+        end
+    end
+    local sessionPage=1
+    local historyLabel=info("",180)
+    local function sessionHistory()
+        local out={}
+        local first=#sessions-(sessionPage-1)*4
+        for i=first,math.max(1,first-3),-1 do if sessions[i] then out[#out+1]=sessions[i] end end
+        historyLabel.Text=#out>0 and ("Past sessions | page "..sessionPage.."\n"..table.concat(out,"\n")) or "No completed sessions in this runtime. Close the Hub normally to record one."
+    end
+    button("OLDER SESSIONS",function() sessionPage=math.min(math.max(1,math.ceil(#sessions/4)),sessionPage+1);sessionHistory() end)
+    button("NEWER SESSIONS",function() sessionPage=math.max(1,sessionPage-1);sessionHistory() end)
+    button("CLEAR SESSION HISTORY",function() clearTable(sessions);_G.PrivateHubV47CombinedSessions={};sessionPage=1;sessionHistory() end)
+    sessionHistory()
+    -- Config backup is data-only and session-local. Existing JSON export enables manual external copies.
+    container=pages.Settings
+    info("CONFIG BACKUP / RECOVERY",26)
+    local backupStatus=info("Session backup only. Export visual JSON and keep it outside Roblox for later sessions.",66)
+    button("CREATE CONFIG BACKUP",function()
+        _G.PrivateHubV47CombinedBackup=normalizedPreferences(settings)
+        backupStatus.Text="Backup stored in this runtime"
+    end)
+    local function recover(source)
+        if type(source)~="table" then backupStatus.Text="No valid snapshot in this runtime";return end
+        if v45.observe then v45.observe(true) end
+        local auto=settings.AutoSave
+        applyPreferences(source);settings.AutoSave=auto;applyTheme()
+        if v45.observe then v45.observe(true) end
+        backupStatus.Text="Validated preferences restored. Undo available."
+    end
+    button("RECOVER CONFIG BACKUP",function() recover(_G.PrivateHubV47CombinedBackup) end)
+    button("RECOVER PREVIOUS SAVE",function() recover(_G.PrivateHubV47CombinedPrevious) end)
+    button("DELETE CONFIG BACKUP",function() _G.PrivateHubV47CombinedBackup=nil;backupStatus.Text="Manual backup deleted" end)
+    visualToggle("AutoDiagnostics","Auto Diagnostics")
+    info("Runs the built-in interface and configuration checks at launch. It does not test external games or executors.",65)
+    -- All changes participate in the existing preference normalization and UI refresh.
+    table.insert(refreshers,function()
+        for _,refresh in ipairs(sceneRefresh) do refresh() end
+        if not settings.RGBCrosshair or settings.PerformanceMode or not settings.UIAnimations then restoreCrossColor() end
+    end)
+    local rainbowHue,animationElapsed=0,0
+    local wasRainbow=false
+    local loadingElapsed=0
+    local loadingTween
+    function v47.animate(dt)
+        if shot then
+            if not allowScene() or workspace.CurrentCamera~=shot.cam or shot.cam.CameraType~=Enum.CameraType.Scriptable then
+                scene.cinema=false;stopShot()
+                for _,refresh in ipairs(sceneRefresh) do refresh() end
+            else
+                shot.elapsed=shot.elapsed+dt
+                local t=clamp(shot.elapsed/shot.seconds,0,1)
+                local angle=math.sin(t*math.pi)*shot.angle
+                shot.cam.CFrame=shot.original*CFrame.Angles(0,angle,0);shot.last=shot.cam.CFrame
+                if t>=1 then scene.cinema=false;stopShot();for _,refresh in ipairs(sceneRefresh) do refresh() end end
+            end
+        end
+        local rainbow=settings.RGBCrosshair and crosshair.Visible and not settings.PerformanceMode and settings.UIAnimations
+        if rainbow then
+            rainbowHue=(rainbowHue+dt*settings.RGBSpeed/500)%1
+            animationElapsed=animationElapsed+dt
+            if animationElapsed>=1/settings.InterfaceHz then animationElapsed=0;colorCrosshair(Color3.fromHSV(rainbowHue,0.85,1)) end
+        elseif wasRainbow then restoreCrossColor() end
+        wasRainbow=rainbow
+        if v47.loading and v47.ready then
+            loadingElapsed=loadingElapsed+dt
+            if not settings.UIAnimations or settings.PerformanceMode then v47.loading:Destroy();v47.loading=nil
+            elseif not loadingTween then
+                v47.loading.Text="PRIVATE HUB V4.7\nReady"
+                loadingTween=TweenService:Create(v47.loading,TweenInfo.new(0.45*100/settings.AnimationSpeed),{BackgroundTransparency=1,TextTransparency=1})
+                loadingTween:Play()
+            elseif loadingElapsed>=0.45*100/settings.AnimationSpeed+0.1 then v47.loading:Destroy();v47.loading=nil end
+        end
+    end
+    function v47.sample()
+        local value=tonumber(v44.lastPing:match("(%d+)%s*ms"))
+        pingHistory[#pingHistory+1]=(value and value>=0) and value or false
+        if #pingHistory>48 then table.remove(pingHistory,1) end
+        drawPing()
+    end
+    function v47.startup()
+        if settings.AutoDiagnostics and v45.systemCheck then
+            local ok,err=pcall(v45.systemCheck)
+            if not ok then record("Startup check: "..tostring(err),true) end
+        end
+        v47.ready=true
+    end
+    function v47.finish()
+        v47.stopScene()
+        if toastTween then toastTween:Cancel() end
+        if loadingTween then loadingTween:Cancel() end
+        sound:Destroy()
+        local avg=v44.totalTime>0 and string.format("%.0f FPS avg",v44.totalFrames/v44.totalTime) or "FPS n/a"
+        local ping=v45.pingCount>0 and string.format("%.0f ms avg",v45.pingTotal/v45.pingCount) or "Ping n/a"
+        sessions[#sessions+1]=string.format("%s | %s | %s | %s | %d errors",os.date("%Y-%m-%d %H:%M"),duration(os.clock()-v44.started),avg,ping,diagnostics.errors)
+        if #sessions>20 then table.remove(sessions,1) end
+        _G.PrivateHubV47CombinedSessions=copyTable(sessions)
+    end
+    -- Register new labels with the existing bilingual label watcher.
+    if v47.watchObject then for _,obj in ipairs(gui:GetDescendants()) do v47.watchObject(obj) end end
+end
+
+
+applyTheme()
+record("V4.7 Combined: interfaz preparada; modo seguro activo")
+if v47.startup then v47.startup() end
+
+-- ARRASTRAR MENU: raton y toque; no cambia el tamano durante el arrastre.
+do
+    local dragInput, dragStart, startPos
+    table.insert(connections, title.InputBegan:Connect(function(input)
+        if not active or dragInput then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput, dragStart, startPos = input, input.Position, frame.Position
+        end
+    end))
+    table.insert(connections, UIS.InputChanged:Connect(function(input)
+        if not active or not dragInput then return end
+        if (dragInput.UserInputType == Enum.UserInputType.Touch and input == dragInput)
+            or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement) then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end))
+    table.insert(connections, UIS.InputEnded:Connect(function(input)
+        if dragInput and (input == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1)) then
+            dragInput = nil
+            if v45.applyScale then v45.applyScale() end
+        end
+    end))
+    table.insert(connections, UIS.WindowFocusReleased:Connect(function()
+        dragInput = nil
+        if active and v45.applyScale then v45.applyScale() end
+    end))
+end
+
+-- ESP
+
+local function updateESP()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= me then
+            local c = p.Character
+            local h = highlights[p]
+
+            if h and h.Parent ~= c then
+                h:Destroy()
+                highlights[p] = nil
+            end
+
+            if settings.ESP and c then
+                if not highlights[p] then
+                    local esp = Instance.new("Highlight")
+                    esp.Name = "RivalsESP"
+                    esp.FillColor =
+                        Color3.fromRGB(255, 255, 255)
+                    esp.OutlineColor =
+                        Color3.new(1, 1, 1)
+                    esp.FillTransparency = 0.70
+                    esp.DepthMode =
+                        Enum.HighlightDepthMode.AlwaysOnTop
+                    esp.Parent = c
+                    highlights[p] = esp
+                end
+            elseif highlights[p] then
+                highlights[p]:Destroy()
+                highlights[p] = nil
+            end
+        end
+    end
+end
+
+-- FLY
+
+stopFly = function()
+    if flyVelocity then
+        flyVelocity:Destroy()
+        flyVelocity = nil
+    end
+
+    if flyAttachment then
+        flyAttachment:Destroy()
+        flyAttachment = nil
+    end
+end
+
+-- Restablecer el estado fisico al desaparecer el personaje.
+table.insert(connections, me.CharacterRemoving:Connect(function()
+    restoreCollisions()
+    stopFly()
+end))
+
+-- NOCLIP: actualizar las colisiones antes de la simulacion.
+-- PreSimulation sustituye al antiguo evento Stepped.
+table.insert(connections, RunService.PreSimulation:Connect(function()
+    if not active then return end
+    if testMode or v45.safe or not settings.NoClip then
+        if noclipCharacter or next(savedCollisions) then
+            restoreCollisions()
+        end
+        return
+    end
+
+    local char = me.Character
+    if char ~= noclipCharacter then
+        restoreCollisions()
+        noclipCharacter = char
+    end
+    if not char then return end
+
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then
+            if savedCollisions[part] == nil then
+                savedCollisions[part] = part.CanCollide
+            end
+            part.CanCollide = false
+        end
+    end
+end))
+
+-- RAGEBOT / KNIFE BACKSTAB
+-- Activar solamente en duelos privados acordados con el otro jugador.
+-- No se cambia el arma: el usuario equipa Knife antes de comenzar.
+-- La deteccion de ronda es heuristica; el V4 no contiene la API de RIVALS.
+-- El estado no se guarda en las preferencias ni se activa automaticamente.
+do
+    local DISTANCE_BEHIND = 2.5
+    local CLICK_DELAY = 0.045
+    local START_WINDOW = 3
+    local rage = {}
+
+    local function status(message)
+        if rageStatusLabel and rageStatusLabel.Parent then
+            local messageText = "Ragebot: " .. message
+            if rageStatusLabel.Text ~= messageText then
+                rageStatusLabel.Text = messageText
+                record(messageText)
+            end
+        end
+    end
+
+    local function liveRoot(player)
+        local char = player and player.Character
+        local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not humanoid or humanoid.Health <= 0
+            or not root or not root:IsA("BasePart") then
+            return nil, nil, char
+        end
+        return root, humanoid, char
+    end
+
+    -- Selector independiente. En AUTO se mantiene el criterio original
+    -- de un solo adversario inequivoco, sin depender de FOV ni de Aimbot.
+    local function findRageTarget()
+        if rageTargetMode == "NONE" then return nil, "sin objetivo; elige jugador o AUTO" end
+        if selectedRageTarget then
+            if selectedRageTarget.Parent ~= Players then
+                return nil, "el objetivo salio; elige RAGEBOT TARGET"
+            end
+            if selectedRageTarget ~= me and liveRoot(selectedRageTarget) then
+                return selectedRageTarget
+            end
+            return nil, "esperando al objetivo de Ragebot"
+        end
+        local candidate
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= me then
+                local ally = not me.Neutral and not p.Neutral
+                    and me.Team ~= nil and me.Team == p.Team
+                if not ally then
+                    if candidate then
+                        return nil, "selecciona RAGEBOT TARGET para evitar otro jugador"
+                    end
+                    candidate = p
+                end
+            end
+        end
+        if candidate and liveRoot(candidate) then return candidate end
+        return nil, "esperando rival vivo"
+    end
+
+    -- Atributos opcionales: solo se usan si el juego los expone realmente.
+    -- No se presupone que RIVALS tenga ninguno de estos nombres.
+    local roundKeys = {
+        "RoundActive", "IsRoundActive", "RoundInProgress",
+        "RoundState", "RoundPhase", "RoundStatus"
+    }
+    local activePhases = {
+        active = true, playing = true, inprogress = true,
+        started = true, live = true, fighting = true, combat = true,
+        roundactive = true, roundstarted = true
+    }
+    local inactivePhases = {
+        waiting = true, countdown = true, intermission = true,
+        ended = true, finished = true, lobby = true, starting = true,
+        preparation = true, loading = true, inactive = true,
+        roundended = true, notstarted = true
+    }
+    local function readRoundSignal()
+        local sources = {me, workspace}
+        if me.Character then table.insert(sources, 2, me.Character) end
+        for _, obj in ipairs(sources) do
+            for _, key in ipairs(roundKeys) do
+                local value = obj:GetAttribute(key)
+                if type(value) == "boolean" then
+                    return value
+                elseif type(value) == "string" then
+                    local phase = string.lower(value):gsub("[^%w]", "")
+                    if activePhases[phase] then return true end
+                    if inactivePhases[phase] then return false end
+                end
+            end
+        end
+        return nil
+    end
+
+    local function isFrozen(root, humanoid)
+        return root.Anchored or humanoid.WalkSpeed <= 0
+    end
+
+    -- Las funciones de entrada no son parte de la API normal de LocalScript.
+    -- Se elige una disponible y se comprueba su ejecucion con pcall.
+    local function getClicker()
+        if type(mouse2click) == "function" then
+            return function() mouse2click() end
+        end
+        if type(mouse2press) == "function" and type(mouse2release) == "function" then
+            local press, release = mouse2press, mouse2release
+            return function()
+                press()
+                task.delay(0.04, function() pcall(release) end)
+            end
+        end
+        local ok, vim = pcall(function()
+            return game:GetService("VirtualInputManager")
+        end)
+        if ok and vim then
+            return function()
+                local pos = UIS:GetMouseLocation()
+                local currentCamera = workspace.CurrentCamera
+                if currentCamera and UIS.MouseBehavior == Enum.MouseBehavior.LockCenter then
+                    pos = currentCamera.ViewportSize / 2
+                end
+                vim:SendMouseButtonEvent(pos.X, pos.Y, 1, true, game, 0)
+                task.delay(0.04, function()
+                    pcall(function()
+                        vim:SendMouseButtonEvent(pos.X, pos.Y, 1, false, game, 0)
+                    end)
+                end)
+            end
+        end
+        return nil
+    end
+
+    -- +Z local es la espalda del HumanoidRootPart (-Z es el frente).
+    local function placeBehind(root, enemyRoot)
+        local behind = enemyRoot.CFrame:PointToWorldSpace(
+            Vector3.new(0, 0, DISTANCE_BEHIND)
+        )
+        root.CFrame = CFrame.lookAt(behind, enemyRoot.Position)
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+        local currentCamera = workspace.CurrentCamera
+        if currentCamera then
+            local head = enemyRoot.Parent:FindFirstChild("Head")
+            local aim = head and head:IsA("BasePart") and head.Position or enemyRoot.Position
+            currentCamera.CFrame = CFrame.lookAt(
+                currentCamera.CFrame.Position, aim
+            )
+        end
+    end
+
+    resetRagebot = function()
+        clearTable(rage)
+        if settings.Ragebot and active and not testMode and not v45.safe then
+            if rageTargetMode == "NONE" then
+                status("sin objetivo; elige jugador o AUTO")
+                return
+            end
+            local root, humanoid, char = liveRoot(me)
+            rage.char = char
+            rage.signal = readRoundSignal()
+            rage.frozen = root and isFrozen(root, humanoid) or false
+            rage.wasDead = false
+            status("armado; esperando inicio de ronda (Knife manual)")
+        else
+            status("OFF")
+        end
+    end
+
+    requestRagebot = function(reason)
+        if not active or not settings.Ragebot or testMode or v45.safe or rageTargetMode == "NONE" then return end
+        if rage.attack or rage.pending then return end
+        rage.pending = os.clock() + START_WINDOW
+        rage.reason = reason
+        status("inicio detectado: " .. reason)
+    end
+
+    local function tickRagebot()
+        if not active or not settings.Ragebot or testMode or v45.safe or rageTargetMode == "NONE" then return end
+        local now = os.clock()
+        local root, humanoid, char = liveRoot(me)
+        local signal = readRoundSignal()
+        local frozen = root and isFrozen(root, humanoid) or false
+        local newCharacter = char and rage.char and char ~= rage.char
+        local resumed = root and rage.frozen and not frozen
+        local respawned = root and (newCharacter or rage.wasDead)
+
+        -- Inicio confirmado si existe un indicador, o fallback de spawn /
+        -- desbloqueo del personaje cuando no se conoce el estado de ronda.
+        if signal == true and rage.signal ~= true then
+            requestRagebot("round active")
+        elseif signal == nil and (resumed or respawned) then
+            requestRagebot(resumed and "unfreeze" or "respawn")
+        end
+        rage.signal = signal
+        if char then rage.char = char end
+        if root then rage.frozen = frozen end
+        rage.wasDead = not root
+
+        -- Un solo clic por intento. Se cancela si cambian los personajes,
+        -- se desactiva el hub o el objetivo ya no esta disponible.
+        if rage.attack then
+            local attack = rage.attack
+            local enemyRoot = liveRoot(attack.target)
+            if not root or root ~= attack.root or not enemyRoot
+                or enemyRoot ~= attack.enemyRoot or frozen or settings.Fly
+                or attack.targetRevision ~= rageTargetRevision
+                or (signal == false and attack.reason ~= "manual") then
+                rage.attack = nil
+                status("intento cancelado; esperando otra ronda")
+                return
+            end
+            if now >= attack.clickAt then
+                rage.attack = nil
+                if UIS:GetFocusedTextBox() then
+                    status("cancelado: estas escribiendo")
+                    return
+                end
+                local ok, err = pcall(function()
+                    -- Ajuste final de posicion y orientacion antes del heavy.
+                    placeBehind(root, enemyRoot)
+                    attack.click()
+                end)
+                if ok then
+                    status("clic derecho enviado; esperando siguiente ronda")
+                else
+                    status("no se pudo enviar clic/TP; revisa Xeno")
+                    record("Ragebot: " .. tostring(err), true)
+                end
+            end
+            return
+        end
+
+        if not rage.pending then return end
+        if now > rage.pending then
+            rage.pending = nil
+            status("sin inicio valido. F8 para prueba manual")
+            return
+        end
+        if signal == false and rage.reason ~= "manual" then
+            rage.pending = nil
+            status("esperando inicio de ronda")
+            return
+        end
+        if not root or frozen then return end
+        if settings.Fly then
+            status("desactiva Fly antes de usar Ragebot")
+            return
+        end
+        if UIS:GetFocusedTextBox() then return end
+        local target, reason = findRageTarget()
+        if not target then
+            status(reason)
+            return
+        end
+        local enemyRoot = liveRoot(target)
+        if not enemyRoot then return end
+        local click = getClicker()
+        if not click then
+            rage.pending = nil
+            status("sin API de clic derecho compatible")
+            return
+        end
+        local reasonForAttack = rage.reason
+        rage.pending = nil
+        local ok, err = pcall(placeBehind, root, enemyRoot)
+        if not ok then
+            status("error de teletransporte")
+            record("Ragebot: " .. tostring(err), true)
+            return
+        end
+        rage.attack = {
+            root = root, target = target, enemyRoot = enemyRoot,
+            targetRevision = rageTargetRevision,
+            clickAt = now + CLICK_DELAY, click = click, reason = reasonForAttack
+        }
+        status("TP a " .. target.DisplayName .. "; enviando heavy")
+    end
+
+    table.insert(connections, RunService.Heartbeat:Connect(function()
+        if not active or not settings.Ragebot or testMode or v45.safe or rageTargetMode == "NONE" then return end
+        local ok, err = pcall(tickRagebot)
+        if not ok then
+            settings.Ragebot = false
+            resetRagebot()
+            if buttons.Ragebot then
+                buttons.Ragebot.Text = "Ragebot : OFF"
+                buttons.Ragebot.BackgroundColor3 = theme().button
+            end
+            status("OFF por error; consulta consola")
+            record("Ragebot: " .. tostring(err), true)
+        end
+    end))
+end
+
+-- BUCLE PRINCIPAL
+
+local espTimer = 0
+
+table.insert(connections,
+    RunService.RenderStepped:Connect(function(dt)
+        if not active then return end
+
+        camera = workspace.CurrentCamera
+        if not camera then return end
+
+        if testMode or v45.safe then return end
+        if settings.ESP then
+            espTimer = espTimer + dt
+            if espTimer >= 0.3 then
+                espTimer = 0
+                local ok, err = pcall(updateESP)
+                if not ok then
+                    settings.ESP = false
+                    clearHighlights()
+                    styleToggle("ESP")
+                    record("ESP: " .. tostring(err), true)
+                end
+            end
+        end
+
+        -- No buscar jugadores cada fotograma si ambos Aimbots estan apagados.
+        if not (settings.Aimbot or settings["Aimbot V2"]) then return end
+        local target = getTarget()
+
+        -- AIMBOT / AIMBOT V2
+        if validTarget(target) then
+
+            local head = target.Character.Head
+
+            camera.CFrame = camera.CFrame:Lerp(
+                CFrame.lookAt(
+                    camera.CFrame.Position,
+                    head.Position
+                ),
+                settings["Aimbot V2"] and 0.65 or settings.Smoothness
+            )
+        end
+
+    end)
+)
+
+-- FLY: bucle fisico independiente del renderizado de la camara.
+table.insert(connections, RunService.PreSimulation:Connect(function()
+    if not active then return end
+
+    if testMode or v45.safe or not settings.Fly then
+        if flyAttachment or flyVelocity then stopFly() end
+        return
+    end
+    local char = me.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+    local currentCamera = workspace.CurrentCamera
+
+    if not root or not root:IsA("BasePart")
+        or not humanoid or humanoid.Health <= 0 or not currentCamera then
+        stopFly()
+        return
+    end
+
+    if not flyAttachment or flyAttachment.Parent ~= root
+        or not flyVelocity or flyVelocity.Parent ~= root then
+        stopFly()
+
+        flyAttachment = Instance.new("Attachment")
+        flyAttachment.Parent = root
+
+        flyVelocity = Instance.new("LinearVelocity")
+        flyVelocity.Attachment0 = flyAttachment
+        flyVelocity.RelativeTo = Enum.ActuatorRelativeTo.World
+        flyVelocity.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
+        flyVelocity.MaxForce = math.huge
+        flyVelocity.VectorVelocity = Vector3.zero
+        flyVelocity.Parent = root
+    end
+
+    local direction = Vector3.zero
+    local cf = currentCamera.CFrame
+
+    if not UIS:GetFocusedTextBox() then
+        if UIS:IsKeyDown(Enum.KeyCode.W) then
+            direction = direction + cf.LookVector
+        end
+        if UIS:IsKeyDown(Enum.KeyCode.S) then
+            direction = direction - cf.LookVector
+        end
+        if UIS:IsKeyDown(Enum.KeyCode.A) then
+            direction = direction - cf.RightVector
+        end
+        if UIS:IsKeyDown(Enum.KeyCode.D) then
+            direction = direction + cf.RightVector
+        end
+        if UIS:IsKeyDown(Enum.KeyCode.Space) then
+            direction = direction + Vector3.yAxis
+        end
+        if UIS:IsKeyDown(Enum.KeyCode.LeftShift)
+            or UIS:IsKeyDown(Enum.KeyCode.RightShift) then
+            direction = direction - Vector3.yAxis
+        end
+    end
+
+    flyVelocity.VectorVelocity = direction.Magnitude > 0
+        and direction.Unit * settings.FlySpeed or Vector3.zero
+end))
+
+-- LIMPIEZA
+
+cleanup = function()
+    if not active then return end
+    if settings.AutoSave and v44.autoSave then v44.autoSave(true) end
+    if v47.finish then local ok,err=pcall(v47.finish);if not ok then record("V4.7 cleanup: "..tostring(err),true) end end
+    settings.CustomCameraFOV = false
+    if v46.syncCamera then v46.syncCamera() end
+    active = false
+    closeDropdown()
+    if ui.cancelKeyCapture then ui.cancelKeyCapture() end
+    testMode = false
+    settings.Aimbot = false
+    settings.Ragebot = false
+    if resetRagebot then resetRagebot() end
+    settings.ESP = false
+    settings.TargetLock = false
+    settings.Fly = false
+    settings.NoClip = false
+    settings["Aimbot V2"] = false
+    selectedTarget = nil
+    selectedRageTarget = nil
+    rageTargetMode = "NONE"
+    rageTargetRevision = rageTargetRevision + 1
+
+    -- Detener primero los eventos y el bucle principal.
+    for _, conn in ipairs(connections) do
+        if conn.Connected then
+            conn:Disconnect()
+        end
+    end
+    clearTable(connections)
+
+    restoreCollisions()
+    stopFly()
+
+    clearHighlights()
+
+    -- El circulo FOV y la ventana son hijos del mismo ScreenGui.
+    gui:Destroy()
+    if _G.RivalsV4Cleanup == cleanup then
+        _G.RivalsV4Cleanup = nil
+    end
+    if _G.PrivateHubV47CombinedCleanup == cleanup then _G.PrivateHubV47CombinedCleanup = nil end
+end
+_G.RivalsV4Cleanup = cleanup
+_G.PrivateHubV47CombinedCleanup = cleanup
+record("V4.7 Combined loaded")
