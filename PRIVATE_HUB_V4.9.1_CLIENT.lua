@@ -1,0 +1,6932 @@
+-- V4.9: preserves V4.8 and adds six aiming, seven movement and two camera improvements.
+-- Source base SHA-256: 8fb92e27da301ce4256332805720782c9c73a034f1ebe88e3e7c1ac27b567f64
+-- Client-only behavior; actual Xeno permissions and game/server acceptance are unverified.
+-- PRIVATE HUB V4.9 CLIENT - one self-contained client script, standard Lua syntax.
+-- Target environment: Roblox client executors with compatible APIs, including Xeno.
+-- Xeno/Roblox runtime has NOT been tested by the author of this revision.
+-- Starts in Safe Mode; no remote code downloads, no automatic gameplay activation.
+-- Server weapon damage/ammo/unlocks/bot creation require a real game integration.
+-- See the accompanying compatibility notes. No Aim Trainer is included.
+local initialGlobals = _G
+local hubGlobals = initialGlobals
+if type(getgenv) == "function" then
+    local ok, environment = pcall(getgenv)
+    if ok and type(environment) == "table" then hubGlobals = environment end
+end
+if type(hubGlobals) ~= "table" then hubGlobals = {} end
+if type(initialGlobals) == "table" and initialGlobals ~= hubGlobals then
+    for key, value in pairs(initialGlobals) do
+        if type(key) == "string" and (key:match("^RivalsV") or key:match("^PrivateHubV")) and hubGlobals[key] == nil then
+            hubGlobals[key] = value
+        end
+    end
+end
+local _G = hubGlobals
+-- Equivalentes locales de funciones auxiliares de Luau; sin modificar las tablas globales.
+local function copyTable(source)
+    local result = {}
+    for key, value in pairs(source) do
+        result[key] = value
+    end
+    return result
+end
+
+local function clearTable(source)
+    for key in pairs(source) do
+        source[key] = nil
+    end
+end
+
+local function clamp(value, minimum, maximum)
+    if minimum > maximum then
+        error("minimum must be less than or equal to maximum", 2)
+    end
+    if value < minimum then return minimum end
+    if value > maximum then return maximum end
+    return value
+end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local Stats = game:GetService("Stats")
+local HttpService = game:GetService("HttpService")
+
+if not RunService:IsClient() then return end
+-- Cerrar una instancia anterior antes de crear la interfaz nueva.
+do
+    local cleaned = {}
+    for _, key in ipairs({"PrivateHubV49ClientCleanup", "PrivateHubV48ClientCleanup", "PrivateHubV47CombinedCleanup", "PrivateHubV47VisualCleanup", "PrivateHubV46VisualCleanup", "RivalsV4Cleanup", "RivalsV3Cleanup"}) do
+        local previous = _G[key]
+        if type(previous) == "function" and not cleaned[previous] then
+            cleaned[previous] = true
+            local ok, err = pcall(previous)
+            if not ok then warn("Error al limpiar la instancia anterior: " .. tostring(err)) end
+        end
+    end
+end
+
+local me = Players.LocalPlayer
+if not me then return end
+local camera = workspace.CurrentCamera
+
+local active = true
+local connections = {}
+local highlights = {}
+local selectedTarget = nil
+local selectedRageTarget = nil
+local rageTargetRevision = 0
+local rageTargetMode = "NONE"
+local testMode = false
+local ui = {}
+-- V4.4: state for UI-only features (not gameplay settings).
+local v44 = {started = os.clock(), log = {}, catalog = {}, profiles = {}, logPage = 1,
+    errorsOnly = false, sampleHistory = {}, sampleMin = nil, sampleMax = nil,
+    totalFrames = 0, totalTime = 0, lastFps = nil, lastPing = "Ping: --", lastMemory = "Memory: --"}
+local v45 = {safe = true, undo = {}, redo = {}, pingCount = 0, pingTotal = 0, alerts = {}}
+local diagnostics = {entries = {}, errors = 0, last = "Iniciando V4.9 Client"}
+local function record(message, isError)
+    local line = tostring(message):gsub("[%c]", " "):sub(1, 200)
+    diagnostics.last = line
+    if isError then diagnostics.errors = diagnostics.errors + 1 end
+    if diagnostics.entries[#diagnostics.entries] ~= line then
+        table.insert(diagnostics.entries, line)
+        if #diagnostics.entries > 12 then table.remove(diagnostics.entries, 1) end
+    end
+    local ok, stamp = pcall(os.date, "%H:%M:%S")
+    if not ok or type(stamp) ~= "string" then stamp = string.format("+%.0fs", os.clock() - v44.started) end
+    local previous = v44.log[#v44.log]
+    if previous and previous.message == line and previous.isError == (isError == true) then
+        previous.count = previous.count + 1
+        previous.time = stamp
+    else
+        table.insert(v44.log, {time = stamp, message = line, isError = isError == true, count = 1})
+        if #v44.log > 100 then table.remove(v44.log, 1) end
+    end
+    if isError then warn("Private Hub: " .. line) end
+end
+local function clearHighlights()
+    for player, h in pairs(highlights) do
+        h:Destroy()
+        highlights[player] = nil
+    end
+end
+local flyAttachment, flyVelocity
+local cleanup
+local stopFly
+local resetRagebot
+local requestRagebot
+local rageStatusLabel
+local v46 = {camera = nil, original = nil, last = nil}
+local v47 = {}
+local v48 = {cameraBusy = false}
+v48.v49 = {cleanups = {}, cameraOwner = nil, stopping = false, destroyed = false}
+function v48.v49.stop(destroy)
+    if v48.v49.stopping or (destroy and v48.v49.destroyed) then return end
+    v48.v49.stopping = true
+    for _, key in ipairs({"camera", "motion", "aim"}) do
+        local module = v48.v49[key]
+        local method = module and (destroy and module.Destroy or module.Stop)
+        if method then
+            local ok, err = pcall(method)
+            if not ok then record("V4.9 " .. key .. " cleanup: " .. tostring(err), true) end
+        end
+    end
+    if destroy then
+        for i = #v48.v49.cleanups, 1, -1 do
+            local ok, err = pcall(v48.v49.cleanups[i])
+            if not ok then record("V4.9 partial cleanup: " .. tostring(err), true) end
+        end
+        clearTable(v48.v49.cleanups)
+        v48.v49.destroyed = true
+    end
+    v48.v49.cameraOwner = nil
+    v48.v49.stopping = false
+end
+local gui
+
+local settings = {
+    Aimbot = false,
+    Ragebot = false,
+    ESP = false,
+    TargetLock = false,
+    Fly = false,
+    NoClip = false,
+    ["Aimbot V2"] = false,
+    FlySpeed = 80,
+    ZoomDistance = 12,
+    CinemaSeconds = 12,
+    CinemaAngle = 25,
+    SceneBrightness = 2,
+    SceneHour = 14,
+    CCBr = 0,
+    CCContrast = 0,
+    CCSaturation = 0,
+    InterfaceHz = 30,
+    FontStyle = 1,
+    FontScale = 100,
+    HUDEditor = false,
+    HUDShowFPS = true,
+    HUDShowPing = true,
+    HUDShowMemory = true,
+    HUDShowSession = true,
+    HUDFPSX = 12, HUDFPSY = 12,
+    HUDPingX = 12, HUDPingY = 24,
+    HUDMemoryX = 12, HUDMemoryY = 36,
+    HUDSessionX = 12, HUDSessionY = 48,
+    CrosshairPreset1 = "", CrosshairPreset2 = "", CrosshairPreset3 = "",
+    RGBCrosshair = false,
+    RGBSpeed = 100,
+    InterfaceSound = false,
+    SoundAsset = "", SoundVolume = 30,
+    TabOrder = "Home,Main,Visuals,Stats,Menu,Settings,Search,Favorites",
+    LoadingScreen = true,
+    UIAnimations = true,
+    AnimationSpeed = 100,
+    AutoDiagnostics = true,
+    CustomCameraFOV = false,
+    CameraFOV = 70,
+    FOV = 500,
+    Smoothness = 0.45,
+    ShowFOV = true,
+    FOVColor = 1,
+    Crosshair = false,
+    CrosshairSize = 10,
+    CrosshairColor = 1,
+    RGBMenu = false,
+    MenuOpacity = 100,
+    Theme = 1,
+    MenuKey = "K",
+    ManualKey = "F8",
+    CloseKey = "End",
+    PerformanceMode = false,
+    Notifications = true,
+    AutoSave = true,
+    UIScale = 100,
+    HUDEnabled = false,
+    HUDCorner = 1,
+    HUDScale = 100,
+    CustomBackground = "12121B",
+    CustomButton = "2B2B38",
+    CustomAccent = "FF4160",
+    Favorites = "",
+    MenuWidth = 400,
+    MenuHeight = 460,
+    CompactMode = false,
+    QuickAccess = true,
+    CrosshairShape = 1,
+    CrosshairThickness = 2,
+    CrosshairGap = 3,
+    CrosshairOpacity = 100,
+    PerformanceAlerts = false,
+    AlertFPS = 30,
+    AlertPing = 150,
+    Language = "EN"
+}
+
+-- Publish a rollback before UI construction so a partial initialization can be cleaned.
+v48.rollback = function()
+    if cleanup then return cleanup() end
+    active = false
+    v48.v49.stop(true)
+    settings.CustomCameraFOV = false
+    if v48.releaseInput then pcall(v48.releaseInput) end
+    for _, module in pairs({v48.gameplay, v48.extras, v48.effects}) do
+        if module and module.Destroy then pcall(module.Destroy) end
+    end
+    if v47.finish then pcall(v47.finish) end
+    if v47.notificationSound then pcall(function() v47.notificationSound:Destroy() end); v47.notificationSound = nil end
+    if v46.syncCamera then pcall(v46.syncCamera) end
+    if v48.restoreCollisions then pcall(v48.restoreCollisions) end
+    if stopFly then pcall(stopFly) end
+    for _, conn in ipairs(connections) do pcall(function() conn:Disconnect() end) end
+    clearTable(connections)
+    clearHighlights()
+    if gui then pcall(function() gui:Destroy() end) end
+    if _G.PrivateHubV49ClientCleanup == v48.rollback then _G.PrivateHubV49ClientCleanup = nil end
+    if _G.RivalsV4Cleanup == v48.rollback then _G.RivalsV4Cleanup = nil end
+end
+_G.PrivateHubV49ClientCleanup = v48.rollback
+_G.RivalsV4Cleanup = v48.rollback
+
+-- Client capability detection never sends test input or downloads remote code.
+v48.windowFocused = true
+v48.disabledInput = {}
+v48.pendingReleases = {}
+v48.exposed = {
+    mouse1click = mouse1click, mouse1press = mouse1press, mouse1release = mouse1release,
+    mouse2click = mouse2click, mouse2press = mouse2press, mouse2release = mouse2release,
+    isrbxactive = isrbxactive, iswindowactive = iswindowactive,
+    identifyexecutor = identifyexecutor, getexecutorname = getexecutorname
+}
+function v48.resolve(name)
+    local value = v48.exposed[name]
+    if type(value) == "function" then return value end
+    value = _G[name]
+    if type(value) == "function" then return value end
+    return nil
+end
+function v48.cameraOwned()
+    return v48.cameraBusy or v47.sceneBusy or v48.v49.cameraOwner ~= nil or false
+end
+function v48.automationBusy()
+    return v48.cameraOwned() or os.clock() < (v48.rageBusyUntil or 0)
+end
+v48.syntheticMouseUntil = {}
+function v48.syntheticMouseActive(name)
+    return os.clock() < (v48.syntheticMouseUntil[name] or 0)
+end
+function v48.canInput()
+    if not active or v45.safe or testMode then return false, "Modo seguro o pruebas activo" end
+    if not v48.windowFocused then return false, "La ventana no tiene el foco" end
+    if UIS:GetFocusedTextBox() then return false, "Entrada suspendida mientras escribes" end
+    if v48.menuOpen and v48.menuOpen() then return false, "Oculta el menu con " .. settings.MenuKey end
+    if v48.cameraOwned() then return false, "Otro modo esta controlando la camara" end
+    local focused = v48.resolve("isrbxactive") or v48.resolve("iswindowactive")
+    if focused then
+        local ok, value = pcall(focused)
+        if ok and value == false then return false, "Roblox no esta en primer plano" end
+    end
+    return true
+end
+function v48.releaseInput()
+    local releases = v48.pendingReleases
+    v48.pendingReleases = {}
+    for token, fn in pairs(releases) do
+        if not token.done then token.done = true; pcall(fn) end
+    end
+end
+function v48.queueRelease(fn)
+    local token = {done = false}
+    v48.pendingReleases[token] = fn
+    task.delay(0.04, function()
+        if not token.done then
+            token.done = true
+            local ok, err = pcall(fn)
+            if not ok and active then record("No se pudo liberar el boton: " .. tostring(err), true) end
+        end
+        v48.pendingReleases[token] = nil
+    end)
+end
+function v48.click(buttonIndex)
+    local allowed, reason = v48.canInput()
+    if not allowed then return false, reason end
+    local prefix = buttonIndex == 2 and "mouse2" or "mouse1"
+    v48.syntheticMouseUntil[buttonIndex == 2 and "MouseButton2" or "MouseButton1"] = os.clock() + 0.12
+    local click, press, release = v48.resolve(prefix .. "click"), v48.resolve(prefix .. "press"), v48.resolve(prefix .. "release")
+    if click and not v48.disabledInput[prefix .. "click"] then
+        local ok, result = pcall(click)
+        if ok and result ~= false then return true, prefix .. "click: solicitud enviada" end
+        v48.disabledInput[prefix .. "click"] = true
+        return false, prefix .. "click fallo; se probara otra API en el siguiente intento"
+    end
+    if press and release and not v48.disabledInput[prefix .. "press"] then
+        local ok, result = pcall(press)
+        if ok and result ~= false then
+            v48.queueRelease(release)
+            return true, prefix .. "press/release: solicitud enviada"
+        end
+        pcall(release)
+        v48.disabledInput[prefix .. "press"] = true
+        return false, prefix .. "press fallo"
+    end
+    if not v48.disabledInput.VirtualInputManager then
+        local ok, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+        if ok and vim then
+            local position = UIS:GetMouseLocation()
+            local index = buttonIndex == 2 and 1 or 0
+            local sent, err = pcall(function()
+                vim:SendMouseButtonEvent(position.X, position.Y, index, true, game, 0)
+            end)
+            if sent then
+                v48.queueRelease(function() vim:SendMouseButtonEvent(position.X, position.Y, index, false, game, 0) end)
+                return true, "VirtualInputManager: solicitud enviada"
+            end
+            pcall(function() vim:SendMouseButtonEvent(position.X, position.Y, index, false, game, 0) end)
+            v48.disabledInput.VirtualInputManager = true
+            v48.lastInputError = tostring(err)
+        else v48.disabledInput.VirtualInputManager = true end
+    end
+    if buttonIndex ~= 2 then
+        local tool = me.Character and me.Character:FindFirstChildOfClass("Tool")
+        if tool and tool.Enabled then
+            local ok, err = pcall(function() tool:Activate() end)
+            if ok then
+                v48.queueRelease(function() if tool.Parent then tool:Deactivate() end end)
+                return true, "Tool:Activate; depende del sistema de armas"
+            end
+            return false, "Tool:Activate fallo: " .. tostring(err)
+        end
+    end
+    return false, "No hay una API de entrada utilizable para este boton"
+end
+function v48.inputReport()
+    local identify = v48.resolve("identifyexecutor") or v48.resolve("getexecutorname")
+    local executor = "sin identificar"
+    if identify then local ok, value = pcall(identify); if ok then executor = tostring(value):sub(1, 80) end end
+    local function present(name) return v48.resolve(name) and not v48.disabledInput[name] and "expuesta, sin verificar" or "no disponible" end
+    return "Entorno: " .. executor .. "\nClic izq.: " .. present("mouse1click") .. " | der.: " .. present("mouse2click")
+        .. "\nJSON local: lectura " .. (type(readfile) == "function" and "expuesta" or "no")
+        .. ", escritura " .. (type(writefile) == "function" and "expuesta" or "no")
+        .. "\nDetectar una API no confirma que el juego acepte la accion."
+end
+table.insert(connections, UIS.WindowFocusReleased:Connect(function()
+    v48.windowFocused = false
+    v48.releaseInput()
+end))
+table.insert(connections, UIS.WindowFocused:Connect(function() v48.windowFocused = true end))
+
+-- Solo se guardan preferencias visuales y atajos; nunca funciones de juego.
+-- Preferencias visuales; persistencia JSON local opcional.
+local preferenceKeys = {"CameraFOV", "FOV", "ShowFOV", "FOVColor", "Crosshair", "CrosshairSize", "CrosshairColor", "RGBMenu", "MenuOpacity", "Theme", "MenuKey", "ManualKey", "CloseKey", "PerformanceMode", "Notifications", "AutoSave", "UIScale", "HUDEnabled", "HUDCorner", "HUDScale", "CustomBackground", "CustomButton", "CustomAccent", "Favorites", "MenuWidth", "MenuHeight", "CompactMode", "QuickAccess", "CrosshairShape", "CrosshairThickness", "CrosshairGap", "CrosshairOpacity", "PerformanceAlerts", "AlertFPS", "AlertPing", "Language"}
+-- Runtime scene activations are intentionally never serialized.
+for _,key in ipairs({"ZoomDistance","CinemaSeconds","CinemaAngle","SceneBrightness","SceneHour","CCBr","CCContrast","CCSaturation","InterfaceHz","FontStyle","FontScale","HUDEditor","HUDShowFPS","HUDShowPing","HUDShowMemory","HUDShowSession","HUDFPSX","HUDFPSY","HUDPingX","HUDPingY","HUDMemoryX","HUDMemoryY","HUDSessionX","HUDSessionY","CrosshairPreset1","CrosshairPreset2","CrosshairPreset3","RGBCrosshair","RGBSpeed","InterfaceSound","SoundAsset","SoundVolume","TabOrder","LoadingScreen","UIAnimations","AnimationSpeed","AutoDiagnostics"}) do table.insert(preferenceKeys,key) end
+local defaults = copyTable(settings)
+function v47.normalizeOrder(value)
+    local allowed, seen, list = {}, {}, {}
+    for key in defaults.TabOrder:gmatch("[^,]+") do allowed[key] = true end
+    if type(value) ~= "string" or #value > 150 then return defaults.TabOrder end
+    for key in value:gmatch("[^,]+") do
+        if not allowed[key] or seen[key] then return defaults.TabOrder end
+        seen[key] = true; list[#list+1] = key
+    end
+    return #list == 8 and table.concat(list,",") or defaults.TabOrder
+end
+function v47.parsePreset(value)
+    if type(value) ~= "string" or #value > 80 then return nil end
+    local shape,size,thick,gap,opacity,color,rgb = value:match("^(%d+),(%d+),(%d+),(%d+),(%d+),(%d+),([01])$")
+    if not shape then return nil end
+    return {CrosshairShape=clamp(tonumber(shape),1,5),CrosshairSize=clamp(tonumber(size),4,24),CrosshairThickness=clamp(tonumber(thick),1,6),CrosshairGap=clamp(tonumber(gap),0,18),CrosshairOpacity=clamp(tonumber(opacity),10,100),CrosshairColor=clamp(tonumber(color),1,6),RGBCrosshair=rgb=="1"}
+end
+function v47.encodePreset(data)
+    return string.format("%d,%d,%d,%d,%d,%d,%d",math.floor(data.CrosshairShape),math.floor(data.CrosshairSize),math.floor(data.CrosshairThickness),math.floor(data.CrosshairGap),math.floor(data.CrosshairOpacity),math.floor(data.CrosshairColor),data.RGBCrosshair and 1 or 0)
+end
+local prefsFile = "RivalsPrivateHubV49ClientPrefs.json"
+local keyNames = {"MenuKey", "ManualKey", "CloseKey"}
+local validKeys = {End = true, Home = true, Insert = true, Delete = true, PageUp = true, PageDown = true}
+for i = 1, 12 do validKeys["F" .. i] = true end
+for _, key in ipairs({"B", "G", "H", "J", "K", "L", "M", "N", "O", "P", "U", "V", "X", "Y", "Z"}) do validKeys[key] = true end
+
+local themes = {
+    {name = "Crimson", background = Color3.fromRGB(18,18,27), button = Color3.fromRGB(43,43,56), on = Color3.fromRGB(165,35,65), accent = Color3.fromRGB(255,45,75), title = Color3.fromRGB(255,65,95), holder = Color3.fromRGB(32,32,43), track = Color3.fromRGB(70,70,85)},
+    {name = "Ocean", background = Color3.fromRGB(15,24,39), button = Color3.fromRGB(34,48,69), on = Color3.fromRGB(27,90,158), accent = Color3.fromRGB(72,158,255), title = Color3.fromRGB(125,190,255), holder = Color3.fromRGB(23,36,55), track = Color3.fromRGB(57,77,104)},
+    {name = "Violet", background = Color3.fromRGB(24,18,35), button = Color3.fromRGB(52,42,70), on = Color3.fromRGB(108,58,164), accent = Color3.fromRGB(185,110,255), title = Color3.fromRGB(208,163,255), holder = Color3.fromRGB(39,30,55), track = Color3.fromRGB(80,65,101)},
+    {name = "Emerald", background = Color3.fromRGB(15,30,27), button = Color3.fromRGB(34,54,49), on = Color3.fromRGB(20,105,73), accent = Color3.fromRGB(85,235,135), title = Color3.fromRGB(122,241,163), holder = Color3.fromRGB(25,43,38), track = Color3.fromRGB(58,85,75)},
+    {name = "Amber", background = Color3.fromRGB(33,25,17), button = Color3.fromRGB(61,49,35), on = Color3.fromRGB(139,85,25), accent = Color3.fromRGB(255,177,70), title = Color3.fromRGB(255,208,130), holder = Color3.fromRGB(44,34,25), track = Color3.fromRGB(90,72,48)},
+    {name = "Mono", background = Color3.fromRGB(20,20,23), button = Color3.fromRGB(47,47,51), on = Color3.fromRGB(82,82,91), accent = Color3.fromRGB(220,220,228), title = Color3.fromRGB(240,240,245), holder = Color3.fromRGB(34,34,39), track = Color3.fromRGB(75,75,82)}
+}
+local function normalizedHex(value, fallback)
+    if type(value) ~= "string" then return fallback end
+    value = value:gsub("^#", ""):upper()
+    if #value ~= 6 or not value:match("^%x%x%x%x%x%x$") then return fallback end
+    return value
+end
+local function hexColor(value)
+    return Color3.fromRGB(tonumber(value:sub(1,2),16), tonumber(value:sub(3,4),16), tonumber(value:sub(5,6),16))
+end
+themes[7] = {name = "Custom"}
+local function theme()
+    if settings.Theme ~= 7 then return themes[settings.Theme] or themes[1] end
+    local key = settings.CustomBackground .. settings.CustomButton .. settings.CustomAccent
+    if v44.customKey ~= key then
+        local bg, btn, accent = hexColor(settings.CustomBackground), hexColor(settings.CustomButton), hexColor(settings.CustomAccent)
+        v44.customTheme = {name = "Custom", background = bg, button = btn, accent = accent,
+            on = btn:Lerp(accent, 0.55), title = accent, holder = bg:Lerp(btn, 0.7), track = btn:Lerp(Color3.new(1,1,1), 0.2)}
+        v44.customKey = key
+    end
+    return v44.customTheme
+end
+
+local function normalizedPreferences(source)
+    local out = {}
+    for _, key in ipairs(preferenceKeys) do
+        local value
+        if type(source) == "table" then value = source[key] end
+        if type(value) ~= type(defaults[key]) or (type(value) == "number" and (value ~= value or math.abs(value) == math.huge)) then
+            value = defaults[key]
+        end
+        out[key] = value
+    end
+    out.CameraFOV = clamp(math.floor(out.CameraFOV), 50, 130)
+    out.FOV = clamp(out.FOV, 50, 700)
+    out.FOVColor = clamp(math.floor(out.FOVColor), 1, 6)
+    out.CrosshairColor = clamp(math.floor(out.CrosshairColor), 1, 6)
+    out.CrosshairSize = clamp(out.CrosshairSize, 4, 24)
+    out.MenuOpacity = clamp(out.MenuOpacity, 40, 100)
+    out.Theme = clamp(math.floor(out.Theme), 1, #themes)
+    out.UIScale = clamp(math.floor(out.UIScale), 70, 130)
+    out.HUDScale = clamp(math.floor(out.HUDScale), 70, 150)
+    out.HUDCorner = clamp(math.floor(out.HUDCorner), 1, 4)
+    for _, key in ipairs({"CustomBackground", "CustomButton", "CustomAccent"}) do
+        out[key] = normalizedHex(out[key], defaults[key])
+    end
+    out.Favorites = out.Favorites:sub(1, 4000)
+    out.MenuWidth = clamp(math.floor(out.MenuWidth), 300, 760)
+    out.MenuHeight = clamp(math.floor(out.MenuHeight), 320, 900)
+    out.CrosshairShape = clamp(math.floor(out.CrosshairShape), 1, 5)
+    out.CrosshairThickness = clamp(math.floor(out.CrosshairThickness), 1, 6)
+    out.CrosshairGap = clamp(math.floor(out.CrosshairGap), 0, 18)
+    out.CrosshairOpacity = clamp(math.floor(out.CrosshairOpacity), 10, 100)
+    out.AlertFPS = clamp(math.floor(out.AlertFPS), 15, 120)
+    out.AlertPing = clamp(math.floor(out.AlertPing), 50, 400)
+    for key,range in pairs({ZoomDistance={1,50},CinemaSeconds={5,30},CinemaAngle={5,45},SceneBrightness={0,5},SceneHour={0,23},CCBr={-100,100},CCContrast={-100,100},CCSaturation={-100,100},InterfaceHz={5,60},FontStyle={1,4},FontScale={80,130},RGBSpeed={25,200},SoundVolume={0,100},AnimationSpeed={25,200}}) do
+        out[key]=clamp(math.floor(out[key]),range[1],range[2])
+    end
+    for _,key in ipairs({"HUDFPSX","HUDFPSY","HUDPingX","HUDPingY","HUDMemoryX","HUDMemoryY","HUDSessionX","HUDSessionY"}) do out[key]=clamp(math.floor(out[key]),0,100) end
+    for i=1,3 do
+        local key="CrosshairPreset"..i
+        local preset=v47.parsePreset(out[key]); out[key]=preset and v47.encodePreset(preset) or ""
+    end
+    if #out.SoundAsset>18 or not out.SoundAsset:match("^%d+$") then out.SoundAsset="" end
+    out.TabOrder=v47.normalizeOrder(out.TabOrder)
+    if out.Language ~= "ES" then out.Language = "EN" end
+    local used = {}
+    for _, key in ipairs(keyNames) do
+        if not validKeys[out[key]] or used[out[key]] then
+            -- Si el fichero tiene teclas invalidas/repetidas, restaura las tres.
+            for _, k in ipairs(keyNames) do out[k] = defaults[k] end
+            break
+        end
+        used[out[key]] = true
+    end
+    return out
+end
+local function applyPreferences(source)
+    for key, value in pairs(normalizedPreferences(source)) do settings[key] = value end
+end
+local function loadPreferences()
+    local source=_G.PrivateHubV49ClientPreferences
+    if type(source)=="table" then applyPreferences(source); return end
+    source=_G.PrivateHubV48ClientPreferences or _G.PrivateHubV47CombinedPreferences or _G.PrivateHubV47VisualPreferences or _G.PrivateHubV46VisualPreferences or _G.RivalsV45Preferences or _G.RivalsV44Preferences or _G.RivalsV43Preferences or _G.RivalsV4Preferences
+    if type(source)~="table" then source=_G.PrivateHubV49ClientBackup or _G.PrivateHubV48ClientBackup or _G.PrivateHubV47CombinedBackup or _G.PrivateHubV47VisualBackup end
+    if type(readfile) == "function" then
+        for _, filename in ipairs({prefsFile, "RivalsPrivateHubV48ClientPrefs.json", "RivalsPrivateHubV47CombinedPrefs.json", "RivalsPrivateHubV45Prefs.json", "RivalsPrivateHubV44Prefs.json", "RivalsPrivateHubV43Prefs.json"}) do
+            if filename == prefsFile or type(source) ~= "table" then
+                local exists = true
+                if type(isfile) == "function" then
+                    local ok, result = pcall(isfile, filename)
+                    exists = ok and result == true
+                end
+                if exists then
+                    local ok, result = pcall(function() return HttpService:JSONDecode(readfile(filename)) end)
+                    if ok and type(result) == "table" then
+                        source = result
+                        record("Preferencias JSON cargadas: " .. filename)
+                        break
+                    elseif type(isfile) == "function" then
+                        record("JSON no valido: " .. filename, true)
+                    end
+                end
+            end
+        end
+    end
+    applyPreferences(source)
+end
+local function savePreferences()
+    local saved = normalizedPreferences(settings)
+    -- Keep the previous valid preference snapshot for session recovery.
+    if type(_G.PrivateHubV49ClientPreferences)=="table" then
+        _G.PrivateHubV49ClientPrevious=normalizedPreferences(_G.PrivateHubV49ClientPreferences)
+    end
+    _G.PrivateHubV49ClientPreferences = saved
+    v44.lastSaved = copyTable(saved)
+    if type(writefile) == "function" then
+        local ok, err = pcall(function()
+            writefile(prefsFile, HttpService:JSONEncode(saved))
+        end)
+        if ok then
+            record("Preferencias JSON guardadas")
+            return "Preferencias guardadas en JSON y en esta sesion."
+        end
+        record("No se pudo guardar JSON: " .. tostring(err), true)
+    end
+    record("Preferencias guardadas en memoria")
+    return "Preferencias guardadas en sesion; persistencia en disco no disponible."
+end
+loadPreferences()
+v44.lastSaved = normalizedPreferences(settings)
+
+-- NOCLIP: conservar y restaurar el estado original de las colisiones.
+
+local savedCollisions = {}
+local noclipCharacter = nil
+
+local function restoreCollisions()
+    for part, oldCanCollide in pairs(savedCollisions) do
+        if part and part.Parent then
+            pcall(function()
+                part.CanCollide = oldCanCollide
+            end)
+        end
+        savedCollisions[part] = nil
+    end
+    noclipCharacter = nil
+end
+
+v48.restoreCollisions = restoreCollisions
+
+-- SISTEMA DE OBJETIVOS
+
+local function validTarget(p)
+    if not p or p == me or p.Parent ~= Players then return false end
+
+    local c = p.Character
+    if not c then return false end
+
+    local h = c:FindFirstChildOfClass("Humanoid")
+    local head = c:FindFirstChild("Head") or c:FindFirstChild("UpperTorso") or c:FindFirstChild("Torso") or c:FindFirstChild("HumanoidRootPart")
+
+    return h ~= nil and h.Health > 0 and head ~= nil and head:IsA("BasePart")
+end
+
+local function nearestTarget()
+    camera = workspace.CurrentCamera
+    if not camera then return nil end
+
+    local center = camera.ViewportSize / 2
+    local best = nil
+    local bestDistance = settings.FOV
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        local head = validTarget(p) and (v48.extras and v48.extras.AimPart(p) or p.Character:FindFirstChild("Head"))
+        if head and (not v48.extras or v48.extras.AllowsTarget(p, head)) then
+            local pos, visible = camera:WorldToViewportPoint(head.Position)
+
+            if visible then
+                local distance = (
+                    Vector2.new(pos.X, pos.Y) - center
+                ).Magnitude
+
+                if distance < bestDistance then
+                    best = p
+                    bestDistance = distance
+                end
+            end
+        end
+    end
+
+    return best
+end
+
+local function getTarget()
+    if v48.v49.aim then return v48.v49.aim.GetTarget() end
+    if settings.TargetLock then
+        if not validTarget(selectedTarget) then return nil end
+        local part = v48.extras and v48.extras.AimPart(selectedTarget) or selectedTarget.Character:FindFirstChild("Head")
+        if part and (not v48.extras or v48.extras.AllowsTarget(selectedTarget, part)) then return selectedTarget end
+        return nil
+    end
+
+    return nearestTarget()
+end
+
+-- GUI
+
+gui = Instance.new("ScreenGui")
+gui.Name = "Private Hub V4.9 Client"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = me:WaitForChild("PlayerGui")
+if settings.LoadingScreen then
+    local overlay=Instance.new("TextLabel")
+    overlay.Name="V47Loading"
+    overlay.Size=UDim2.fromScale(1,1)
+    overlay.BackgroundColor3=Color3.fromRGB(18,18,27)
+    overlay.TextColor3=Color3.fromRGB(255,65,96)
+    overlay.Text="PRIVATE HUB V4.9\nLoading interface..."
+    overlay.Font=Enum.Font.GothamBold
+    overlay.TextSize=22
+    overlay.ZIndex=200
+    overlay.Parent=gui
+    v47.loading=overlay
+end
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(400, 460)
+frame.Position = UDim2.new(0.05, 0, 0.15, 0)
+frame.BackgroundColor3 = theme().background
+frame.Active = true
+frame.ZIndex = 2
+frame.Parent = gui
+
+Instance.new("UICorner", frame).CornerRadius =
+    UDim.new(0, 12)
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = theme().accent
+stroke.Thickness = 2
+stroke.Parent = frame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -82, 0, 45)
+title.Position = UDim2.fromOffset(6, 0)
+title.BackgroundTransparency = 1
+title.Text = "PRIVATE HUB V4.9 COMBINED"
+title.TextColor3 = theme().title
+title.Font = Enum.Font.GothamBold
+title.TextSize = 17
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.TextTruncate = Enum.TextTruncate.AtEnd
+title.Active = true
+title.ZIndex = 3
+title.Parent = frame
+
+-- Barra de pestanas y paginas desplazables.
+local tabNames = {"Home", "Main", "Visuals", "Stats", "Menu", "Settings", "Search", "Favorites"}
+local pages, tabButtons = {}, {}
+local tabBar = Instance.new("Frame")
+tabBar.Size = UDim2.new(1, -20, 0, 62)
+tabBar.Position = UDim2.fromOffset(10, 48)
+tabBar.BackgroundTransparency = 1
+tabBar.ZIndex = 3
+tabBar.Parent = frame
+
+local tabLayout = Instance.new("UIGridLayout")
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.FillDirectionMaxCells = 4
+tabLayout.CellSize = UDim2.new(0.25, -3, 0, 28)
+tabLayout.CellPadding = UDim2.fromOffset(4, 4)
+tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
+tabLayout.Parent = tabBar
+
+local selectedTab = "Home"
+local function selectTab(name)
+    if ui.closeDropdown then ui.closeDropdown() end
+    if ui.cancelKeyCapture then ui.cancelKeyCapture() end
+    selectedTab = name
+    for _, key in ipairs(tabNames) do
+        pages[key].Visible = key == name
+        tabButtons[key].BackgroundColor3 = key == name
+            and theme().on or theme().button
+    end
+    if v44.refreshLists and (name == "Search" or name == "Favorites") then v44.refreshLists() end
+    if v45.refreshDashboard then v45.refreshDashboard() end
+end
+
+for index, name in ipairs(tabNames) do
+    local page = Instance.new("ScrollingFrame")
+    page.Name = name .. "Page"
+    page.Size = UDim2.new(1, -20, 1, -138)
+    page.Position = UDim2.fromOffset(10, 122)
+    page.BackgroundTransparency = 1
+    page.BorderSizePixel = 0
+    page.ScrollBarThickness = 4
+    page.ScrollBarImageColor3 = theme().accent
+    page.ScrollingDirection = Enum.ScrollingDirection.Y
+    page.CanvasSize = UDim2.fromOffset(0, 0)
+    page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    page.ZIndex = 3
+    page.Visible = false
+    page.Parent = frame
+    pages[name] = page
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 6)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = page
+
+    local tab = Instance.new("TextButton")
+    tab.Name = name .. "Tab"
+    tab.Size = UDim2.new(1 / #tabNames, -4, 1, 0)
+    tab.LayoutOrder = index
+    tab.BackgroundColor3 = theme().button
+    tab.TextColor3 = Color3.new(1, 1, 1)
+    tab.Font = Enum.Font.GothamBold
+    tab.TextSize = 10
+    tab.Text = name
+    tab.ZIndex = 4
+    tab.Parent = tabBar
+    Instance.new("UICorner", tab).CornerRadius = UDim.new(0, 7)
+    tabButtons[name] = tab
+    local thisTab = name
+    table.insert(connections, tab.Activated:Connect(function()
+        if active then selectTab(thisTab) end
+    end))
+end
+selectTab("Home")
+local container = pages.Main
+local layoutOrder = 0
+function v44.registerControl(label, control, page)
+    local name = page.Name
+    if name == "SearchPage" or name == "FavoritesPage" then return end
+    local stable = label:gsub("^THEME:.*", "THEME")
+    local id = name .. ":" .. stable
+    table.insert(v44.catalog, {id = id, label = stable, page = name:sub(1,-5), control = control})
+end
+
+local buttons = {}
+local normalButtons = {}
+local themedParts = {}
+local function themePart(part, property, role)
+    part[property] = theme()[role]
+    table.insert(themedParts, {part = part, property = property, role = role})
+end
+local function styleToggle(name)
+    local b = buttons[name]
+    if not b then return end
+    b.Text = name .. (settings[name] and " : ON" or " : OFF")
+    b.BackgroundColor3 = settings[name] and theme().on or theme().button
+end
+
+local function button(text, callback)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -7, 0, 34)
+    layoutOrder = layoutOrder + 1
+    b.LayoutOrder = layoutOrder
+    b.BackgroundColor3 = theme().button
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 13
+    b.Text = text
+    b.ZIndex = 4
+    b.Parent = container
+
+    Instance.new("UICorner", b).CornerRadius =
+        UDim.new(0, 7)
+
+    table.insert(connections,
+        b.Activated:Connect(function()
+            if active then
+                local ok, err = pcall(callback, b)
+                if not ok then record("UI: " .. tostring(err), true) end
+            end
+        end)
+    )
+
+    table.insert(normalButtons, b)
+    v44.registerControl(text, b, container)
+    return b
+end
+
+local function toggle(name)
+    buttons[name] = button(name .. " : OFF", function(b)
+        if testMode or v45.safe then
+            if v44.notify then v44.notify(v45.safe and "Safe Mode: exit in Home first" or "Studio test mode active") end
+            record("Modo seguro/pruebas: funciones de juego desactivadas")
+            return
+        end
+        settings[name] = not settings[name]
+        if name == "Fly" and settings.Fly then
+            if v48.v49.camera then v48.v49.camera.StopCamera() end
+            if v48.gameplay then v48.gameplay.StopCamera() end
+            if v47.stopScene then v47.stopScene() end
+            if v48.v49.motion then v48.v49.motion.CancelTransient("fly") end
+        end
+        if name == "ESP" and not settings.ESP then clearHighlights(); if v48.extras then v48.extras.ClearESP() end end
+
+        if name == "NoClip" and not settings.NoClip then
+            restoreCollisions()
+        elseif name == "Fly" and not settings.Fly and stopFly then
+            stopFly()
+        elseif name == "Ragebot" and resetRagebot then
+            resetRagebot()
+        end
+
+        styleToggle(name)
+        record(name .. (settings[name] and " ON" or " OFF"))
+        if v44.notify then v44.notify(name .. (settings[name] and " ON" or " OFF")) end
+    end)
+end
+
+-- CIRCULO FOV (radio en pixeles)
+
+local fovCircle = Instance.new("Frame")
+fovCircle.Name = "FOVCircle"
+fovCircle.Parent = gui
+fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+fovCircle.Position = UDim2.fromScale(0.5, 0.5)
+fovCircle.Size = UDim2.fromOffset(settings.FOV * 2, settings.FOV * 2)
+fovCircle.BackgroundTransparency = 1
+fovCircle.BorderSizePixel = 0
+fovCircle.Visible = settings.ShowFOV and not v45.safe
+fovCircle.Active = false
+fovCircle.ZIndex = 1
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(1, 0)
+corner.Parent = fovCircle
+
+local fovStroke = Instance.new("UIStroke")
+fovStroke.Color = Color3.fromRGB(255, 255, 255)
+fovStroke.Thickness = 1.5
+fovStroke.Transparency = 0.2
+fovStroke.Parent = fovCircle
+
+-- MINIMIZAR Y CERRAR MENU
+
+-- Boton minimizar
+local minimizar = Instance.new("TextButton")
+minimizar.Name = "Minimizar"
+minimizar.Parent = frame
+minimizar.Size = UDim2.new(0, 30, 0, 25)
+minimizar.Position = UDim2.new(1, -70, 0, 5)
+minimizar.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+minimizar.TextColor3 = Color3.fromRGB(255, 255, 255)
+minimizar.Text = "-"
+minimizar.TextSize = 18
+minimizar.ZIndex = 100
+
+-- Boton cerrar
+local cerrar = Instance.new("TextButton")
+cerrar.Name = "Cerrar"
+cerrar.Parent = frame
+cerrar.Size = UDim2.new(0, 30, 0, 25)
+cerrar.Position = UDim2.new(1, -35, 0, 5)
+cerrar.BackgroundColor3 = Color3.fromRGB(180, 40, 40)
+cerrar.TextColor3 = Color3.fromRGB(255, 255, 255)
+cerrar.Text = "X"
+cerrar.TextSize = 18
+cerrar.ZIndex = 100
+
+-- Ocultar solo la ventana, no el ScreenGui ni el circulo.
+table.insert(connections, minimizar.Activated:Connect(function()
+    if active then
+        if ui.closeDropdown then ui.closeDropdown() end
+        if ui.cancelKeyCapture then ui.cancelKeyCapture() end
+        frame.Visible = false
+    end
+end))
+
+-- Atajos configurables: no se activan al escribir ni durante la captura.
+table.insert(connections, UIS.InputBegan:Connect(function(input, processed)
+    if not active or UIS:GetFocusedTextBox() then return end
+    if ui.captureKey and input.UserInputType == Enum.UserInputType.Keyboard then
+        ui.captureKey(input.KeyCode.Name)
+        return
+    end
+    if processed then return end
+    local key = input.KeyCode.Name
+    if key == settings.MenuKey then
+        frame.Visible = true
+    elseif key == settings.ManualKey and requestRagebot and not testMode and not v45.safe then
+        requestRagebot("manual")
+    elseif key == settings.CloseKey and cleanup then
+        cleanup()
+    end
+end))
+
+-- Usar la misma limpieza para cerrar la interfaz y sus eventos.
+table.insert(connections, cerrar.Activated:Connect(function()
+    if cleanup then
+        cleanup()
+    end
+end))
+
+toggle("Aimbot")
+toggle("ESP")
+toggle("TargetLock")
+toggle("Fly")
+toggle("Aimbot V2")
+toggle("NoClip")
+toggle("Ragebot")
+
+-- SELECTORES DESPLEGABLES INDEPENDIENTES
+-- El selector original conserva la semantica de TARGET y TargetLock.
+-- AUTO y NONE son estados distintos en Ragebot; CLEAR nunca activa AUTO.
+local targetButton, rageTargetButton
+local openedDropdown
+local dropdowns = {}
+local function closeDropdown()
+    if not openedDropdown then return end
+    local dd = openedDropdown
+    openedDropdown = nil
+    for _, conn in ipairs(dd.optionConnections) do conn:Disconnect() end
+    clearTable(dd.optionConnections)
+    for _, child in ipairs(dd.list:GetChildren()) do
+        if child:IsA("TextButton") then child:Destroy() end
+    end
+    dd.list.Visible = false
+end
+ui.closeDropdown = closeDropdown
+
+local function createDropdown(label, options, onSelect)
+    local dd = {optionConnections = {}, options = options, onSelect = onSelect}
+    local function open()
+        if openedDropdown == dd then closeDropdown(); return end
+        closeDropdown()
+        local items = dd.options()
+        openedDropdown = dd
+        dd.list.Size = UDim2.new(1, -7, 0, math.min(190, #items * 31 + 4))
+        dd.list.Visible = true
+        dd.list.CanvasPosition = Vector2.zero
+        for i, option in ipairs(items) do
+            local choice = option
+            local item = Instance.new("TextButton")
+            item.Size = UDim2.new(1, -5, 0, 27)
+            item.LayoutOrder = i
+            item.BackgroundColor3 = theme().button
+            item.TextColor3 = Color3.new(1, 1, 1)
+            item.Font = Enum.Font.Gotham
+            item.TextSize = 12
+            item.TextTruncate = Enum.TextTruncate.AtEnd
+            item.Text = choice.label
+            item.ZIndex = 5
+            item.Parent = dd.list
+            Instance.new("UICorner", item).CornerRadius = UDim.new(0, 5)
+            table.insert(dd.optionConnections, item.Activated:Connect(function()
+                if not active or openedDropdown ~= dd then return end
+                closeDropdown()
+                local ok, err = pcall(dd.onSelect, choice)
+                if not ok then record("Selector: " .. tostring(err), true) end
+            end))
+        end
+    end
+    dd.control = button(label, open)
+    dd.control.TextTruncate = Enum.TextTruncate.AtEnd
+    local list = Instance.new("ScrollingFrame")
+    list.Name = "PlayerDropdown"
+    layoutOrder = layoutOrder + 1
+    list.LayoutOrder = layoutOrder
+    list.Size = UDim2.new(1, -7, 0, 100)
+    list.CanvasSize = UDim2.fromOffset(0, 0)
+    list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    list.ScrollingDirection = Enum.ScrollingDirection.Y
+    list.BackgroundColor3 = theme().holder
+    list.ScrollBarImageColor3 = theme().accent
+    list.ScrollBarThickness = 5
+    list.BorderSizePixel = 0
+    list.ZIndex = 5
+    list.Visible = false
+    list.Parent = container
+    Instance.new("UICorner", list).CornerRadius = UDim.new(0, 7)
+    local layout = Instance.new("UIListLayout")
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Padding = UDim.new(0, 4)
+    layout.Parent = list
+    dd.list = list
+    table.insert(dropdowns, dd)
+    return dd.control
+end
+
+local function playerOptions(includeNone)
+    local options = {{label = "AUTO", mode = "AUTO"}}
+    if includeNone then table.insert(options, 1, {label = "NONE", mode = "NONE"}) end
+    local list = Players:GetPlayers()
+    table.sort(list, function(a, b) return a.Name:lower() < b.Name:lower() end)
+    for _, p in ipairs(list) do
+        if p ~= me then
+            table.insert(options, {label = p.DisplayName .. " (@" .. p.Name .. ")", player = p, mode = "PLAYER"})
+        end
+    end
+    return options
+end
+
+local function setOriginalTarget(player)
+    if player and (player.Parent ~= Players or player == me) then
+        record("TARGET: jugador no disponible")
+        return
+    end
+    selectedTarget = player
+    settings.TargetLock = player ~= nil and not testMode and not v45.safe
+    targetButton.Text = player and ("TARGET: " .. player.DisplayName) or "TARGET: AUTO"
+    styleToggle("TargetLock")
+end
+
+targetButton = createDropdown("TARGET: AUTO", function() return playerOptions(false) end, function(choice)
+    setOriginalTarget(choice.player)
+end)
+button("CLEAR TARGET", function()
+    closeDropdown()
+    setOriginalTarget(nil)
+end)
+
+local function setRageTarget(player, mode)
+    mode = mode or (player and "PLAYER" or "NONE")
+    if player and (player.Parent ~= Players or player == me) then
+        record("RAGEBOT TARGET: jugador no disponible")
+        return
+    end
+    if mode ~= "PLAYER" then player = nil end
+    local changed = selectedRageTarget ~= player or rageTargetMode ~= mode
+    selectedRageTarget = player
+    rageTargetMode = mode
+    if changed then rageTargetRevision = rageTargetRevision + 1 end
+    rageTargetButton.Text = player and ("RAGEBOT TARGET: " .. player.Name) or ("RAGEBOT TARGET: " .. mode)
+    if changed and resetRagebot then resetRagebot() end
+end
+
+rageTargetButton = createDropdown("RAGEBOT TARGET: NONE", function() return playerOptions(true) end, function(choice)
+    setRageTarget(choice.player, choice.mode)
+end)
+button("CLEAR RAGEBOT TARGET", function()
+    closeDropdown()
+    setRageTarget(nil, "NONE")
+end)
+
+table.insert(connections, Players.PlayerRemoving:Connect(function(player)
+    closeDropdown()
+    if player == selectedRageTarget then
+        setRageTarget(nil, "NONE")
+        record("Ragebot: objetivo salio; seleccion borrada")
+    end
+    if player == selectedTarget then setOriginalTarget(nil); record("TARGET: jugador salio; selector restablecido a AUTO") end
+    if highlights[player] then
+        highlights[player]:Destroy()
+        highlights[player] = nil
+    end
+end))
+table.insert(connections, Players.PlayerAdded:Connect(closeDropdown))
+
+local speedButton
+
+speedButton = button("FLY SPEED: 80", function()
+    settings.FlySpeed = settings.FlySpeed + 20
+
+    if settings.FlySpeed > 300 then
+        settings.FlySpeed = 20
+    end
+
+    speedButton.Text =
+        "FLY SPEED: " .. settings.FlySpeed
+end)
+
+-- VISUALS, STATS, MENU Y SETTINGS
+
+local palette = {
+    {"White", Color3.fromRGB(255, 255, 255)},
+    {"Red", Color3.fromRGB(255, 65, 95)},
+    {"Green", Color3.fromRGB(85, 235, 135)},
+    {"Blue", Color3.fromRGB(85, 165, 255)},
+    {"Purple", Color3.fromRGB(185, 110, 255)},
+    {"Yellow", Color3.fromRGB(255, 220, 90)}
+}
+local crosshair = Instance.new("Frame")
+crosshair.Name = "Crosshair"
+crosshair.AnchorPoint = Vector2.new(0.5, 0.5)
+crosshair.Position = UDim2.fromScale(0.5, 0.5)
+crosshair.Size = UDim2.fromOffset(0, 0)
+crosshair.BackgroundTransparency = 1
+crosshair.ZIndex = 1
+crosshair.Parent = gui
+
+local crossLines = {}
+for i = 1, 4 do
+    local line = Instance.new("Frame")
+    line.BorderSizePixel = 0
+    line.AnchorPoint = Vector2.new(0.5, 0.5)
+    line.ZIndex = 1
+    line.Parent = crosshair
+    crossLines[i] = line
+end
+
+-- A camera setting only: no continuous overrides of the experience's camera.
+function v46.syncCamera()
+    local current = workspace.CurrentCamera
+    local enabled = settings.CustomCameraFOV and active and not v45.safe and not testMode
+    if v46.camera and (not enabled or current ~= v46.camera) then
+        local old, original, last = v46.camera, v46.original, v46.last
+        pcall(function() if last and old.FieldOfView == last then old.FieldOfView = original end end)
+        v46.camera, v46.original, v46.last = nil, nil, nil
+    end
+    if not enabled or not current then return end
+    if v46.camera ~= current then
+        v46.camera, v46.original = current, current.FieldOfView
+    end
+    local value = settings.CameraFOV
+    if v46.last ~= value then
+        local ok, err = pcall(function() current.FieldOfView = value end)
+        if ok then v46.last = value else record("Camera FOV: " .. tostring(err), true) end
+    end
+end
+local function applyVisuals()
+    v46.syncCamera()
+    fovCircle.Visible = settings.ShowFOV and not v45.safe
+    fovCircle.Size = UDim2.fromOffset(settings.FOV * 2, settings.FOV * 2)
+    fovStroke.Color = palette[settings.FOVColor][2]
+    crosshair.Visible = settings.Crosshair and not v45.safe
+    local length = settings.CrosshairSize
+    local offset = length / 2 + settings.CrosshairGap
+    for i, line in ipairs(crossLines) do
+        line.BackgroundColor3 = palette[settings.CrosshairColor][2]
+        line.BackgroundTransparency = 1 - settings.CrosshairOpacity / 100
+        line.Visible = settings.CrosshairShape == 1 or (settings.CrosshairShape == 4 and i ~= 3)
+        if i <= 2 then
+            line.Size = UDim2.fromOffset(length, settings.CrosshairThickness)
+            line.Position = UDim2.fromOffset(i == 1 and -offset or offset, 0)
+        else
+            line.Size = UDim2.fromOffset(settings.CrosshairThickness, length)
+            line.Position = UDim2.fromOffset(0, i == 3 and -offset or offset)
+        end
+    end
+    if v45.applyCrosshair then v45.applyCrosshair() end
+    if v47.applyScene then v47.applyScene() end
+    frame.BackgroundTransparency = 1 - settings.MenuOpacity / 100
+    if not settings.RGBMenu or settings.PerformanceMode then stroke.Color = theme().accent end
+end
+
+local refreshers = {}
+local function refreshControls()
+    applyVisuals()
+    for _, refresh in ipairs(refreshers) do refresh() end
+    if v45.observe then v45.observe(false) end
+end
+local function applyTheme()
+    local colors = theme()
+    frame.BackgroundColor3 = colors.background
+    title.TextColor3 = colors.title
+    if not settings.RGBMenu or settings.PerformanceMode then stroke.Color = colors.accent end
+    for _, b in ipairs(normalButtons) do b.BackgroundColor3 = colors.button end
+    for _, name in ipairs(tabNames) do
+        tabButtons[name].BackgroundColor3 = name == selectedTab and colors.on or colors.button
+        pages[name].ScrollBarImageColor3 = colors.accent
+    end
+    for _, binding in ipairs(themedParts) do binding.part[binding.property] = colors[binding.role] end
+    for _, dd in ipairs(dropdowns) do
+        dd.list.BackgroundColor3 = colors.holder
+        dd.list.ScrollBarImageColor3 = colors.accent
+    end
+    for name in pairs(buttons) do styleToggle(name) end
+    refreshControls()
+end
+
+local function info(text, height)
+    local label = Instance.new("TextLabel")
+    layoutOrder = layoutOrder + 1
+    label.LayoutOrder = layoutOrder
+    label.Size = UDim2.new(1, -7, 0, height or 34)
+    label.BackgroundTransparency = 1
+    label.TextColor3 = Color3.fromRGB(205, 205, 220)
+    label.Font = Enum.Font.Gotham
+    label.TextSize = 13
+    label.TextWrapped = true
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Text = text
+    label.ZIndex = 4
+    label.Parent = container
+    return label
+end
+
+rageStatusLabel = info("Ragebot: OFF. Equipa Knife manualmente.", 55)
+local rageHelp = info("", 88)
+table.insert(refreshers, function()
+    rageHelp.Text = "Ragebot: elige jugador o AUTO. NONE no ataca. Oculta el menu con " .. settings.MenuKey .. ". " .. settings.ManualKey .. ": manual. Equipa Knife. Ronda automatica: heuristica."
+end)
+
+local function visualToggle(key, label)
+    local control
+    local function refresh()
+        control.Text = label .. (settings[key] and " : ON" or " : OFF")
+        control.BackgroundColor3 = settings[key]
+            and theme().on or theme().button
+    end
+    control = button(label, function()
+        settings[key] = not settings[key]
+        refreshControls()
+        if v44.notify then v44.notify(label .. (settings[key] and " ON" or " OFF")) end
+        -- Persist the explicit decision to turn autosave off once; later changes stay manual.
+        if key == "AutoSave" and not settings.AutoSave then savePreferences() end
+    end)
+    table.insert(refreshers, refresh)
+    return control
+end
+
+local function colorButton(key, label)
+    local control
+    control = button(label, function()
+        settings[key] = settings[key] % #palette + 1
+        refreshControls()
+    end)
+    table.insert(refreshers, function()
+        control.Text = label .. ": " .. palette[settings[key]][1]
+        control.TextColor3 = palette[settings[key]][2]
+    end)
+end
+
+-- Controles deslizantes: raton o toque, con un solo arrastre activo.
+local activeSlider = nil
+local sliderTouch = nil
+local function slider(key, label, minValue, maxValue, step, suffix)
+    local holder = Instance.new("Frame")
+    layoutOrder = layoutOrder + 1
+    holder.LayoutOrder = layoutOrder
+    holder.Size = UDim2.new(1, -7, 0, 57)
+    themePart(holder, "BackgroundColor3", "holder")
+    holder.ZIndex = 4
+    holder.Parent = container
+    v44.registerControl(label, holder, container)
+    Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 7)
+
+    local valueLabel = Instance.new("TextLabel")
+    valueLabel.Size = UDim2.new(1, -20, 0, 25)
+    valueLabel.Position = UDim2.fromOffset(10, 3)
+    valueLabel.BackgroundTransparency = 1
+    valueLabel.TextColor3 = Color3.new(1, 1, 1)
+    valueLabel.Font = Enum.Font.GothamBold
+    valueLabel.TextSize = 12
+    valueLabel.TextXAlignment = Enum.TextXAlignment.Left
+    valueLabel.ZIndex = 5
+    valueLabel.Parent = holder
+
+    local hit = Instance.new("TextButton")
+    hit.Size = UDim2.new(1, -24, 0, 24)
+    hit.Position = UDim2.fromOffset(12, 27)
+    hit.BackgroundTransparency = 1
+    hit.Text = ""
+    hit.AutoButtonColor = false
+    hit.ZIndex = 5
+    hit.Parent = holder
+
+    local track = Instance.new("Frame")
+    track.Size = UDim2.new(1, 0, 0, 6)
+    track.Position = UDim2.new(0, 0, 0.5, -3)
+    themePart(track, "BackgroundColor3", "track")
+    track.BorderSizePixel = 0
+    track.ZIndex = 6
+    track.Parent = hit
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+    local fill = Instance.new("Frame")
+    themePart(fill, "BackgroundColor3", "accent")
+    fill.BorderSizePixel = 0
+    fill.ZIndex = 7
+    fill.Parent = track
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.fromOffset(14, 14)
+    knob.AnchorPoint = Vector2.new(0.5, 0.5)
+    knob.BackgroundColor3 = Color3.new(1, 1, 1)
+    knob.BorderSizePixel = 0
+    knob.ZIndex = 8
+    knob.Parent = track
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+    local function refresh()
+        local alpha = clamp((settings[key] - minValue) / (maxValue - minValue), 0, 1)
+        fill.Size = UDim2.fromScale(alpha, 1)
+        knob.Position = UDim2.fromScale(alpha, 0.5)
+        local displayLabel = v45.sliderLabel and v45.sliderLabel(label) or label
+        valueLabel.Text = displayLabel .. ": " .. tostring(settings[key]) .. (suffix or "")
+    end
+    table.insert(refreshers, refresh)
+
+    local function setFromX(x)
+        local width = track.AbsoluteSize.X
+        if width <= 0 then return end
+        local alpha = clamp((x - track.AbsolutePosition.X) / width, 0, 1)
+        local value = minValue + math.floor(alpha * (maxValue - minValue) / step + 0.5) * step
+        settings[key] = clamp(value, minValue, maxValue)
+        refreshControls()
+    end
+
+    table.insert(connections, hit.InputBegan:Connect(function(input)
+        if not active then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            activeSlider = setFromX
+            sliderTouch = input.UserInputType == Enum.UserInputType.Touch and input or nil
+            setFromX(input.Position.X)
+        end
+    end))
+end
+
+table.insert(connections, UIS.InputChanged:Connect(function(input)
+    if not active or not activeSlider then return end
+    if (sliderTouch and input == sliderTouch) or (not sliderTouch and input.UserInputType == Enum.UserInputType.MouseMovement) then
+        activeSlider(input.Position.X)
+    end
+end))
+table.insert(connections, UIS.InputEnded:Connect(function(input)
+    if (sliderTouch and input == sliderTouch) or (not sliderTouch and input.UserInputType == Enum.UserInputType.MouseButton1) then
+        activeSlider = nil
+        sliderTouch = nil
+    end
+end))
+
+container = pages.Main
+info("CAMERA SETTINGS", 24)
+info("Native camera settings for your own Roblox experience. Camera scripts may override the value.", 65)
+buttons.CustomCameraFOV = button("Custom Camera FOV : OFF", function()
+    if not active or v45.safe or testMode then
+        record("Camera: exit Safe Mode and Test Mode first")
+        if v44.notify then v44.notify("Camera: exit Safe Mode first") end
+        return
+    end
+    settings.CustomCameraFOV = not settings.CustomCameraFOV
+    styleToggle("CustomCameraFOV")
+    v46.syncCamera()
+end)
+local function refreshCameraButton()
+    local control = buttons.CustomCameraFOV
+    control.Text = "Custom Camera FOV : " .. (settings.CustomCameraFOV and "ON" or "OFF")
+end
+table.insert(refreshers, refreshCameraButton)
+slider("CameraFOV", "Camera FOV value", 50, 130, 1, " deg")
+button("RESET CAMERA FOV", function()
+    settings.CustomCameraFOV = false
+    settings.CameraFOV = defaults.CameraFOV
+    styleToggle("CustomCameraFOV")
+    refreshControls()
+end)
+table.insert(connections, workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+    if active then v46.syncCamera() end
+end))
+container = pages.Visuals
+visualToggle("ShowFOV", "Show FOV")
+slider("FOV", "FOV radius", 50, 700, 25, " px")
+colorButton("FOVColor", "FOV Color")
+visualToggle("Crosshair", "Crosshair")
+slider("CrosshairSize", "Crosshair size", 4, 24, 2, " px")
+colorButton("CrosshairColor", "Crosshair Color")
+
+container = pages.Stats
+info("PERFORMANCE", 24)
+local fpsLabel = info("FPS: --", 38)
+local pingLabel = info("Ping: --", 38)
+info("FPS: promedio local de renderizado. Ping: estadistica de red si Roblox la facilita.", 64)
+info("DIAGNOSTICS", 24)
+local diagLabel = info("Estado: iniciando", 88)
+local logLabel = info("Sin eventos", 170)
+local function refreshDiagnostics()
+    local enabled = 0
+    for name in pairs(buttons) do if settings[name] then enabled = enabled + 1 end end
+    local disk = type(readfile) == "function" and type(writefile) == "function"
+    diagLabel.Text = string.format("Funciones activas: %d | Errores: %d\nConexiones: %d | JSON: %s\nModo de pruebas: %s | Ragebot: %s", enabled, diagnostics.errors, #connections, disk and "API disponible" or "no disponible", testMode and "ON" or "OFF", rageTargetMode)
+    local entries = {}
+    for i = #v44.log, 1, -1 do
+        local item = v44.log[i]
+        if not v44.errorsOnly or item.isError then
+            table.insert(entries, string.format("%s [%s] %s%s", item.time, item.isError and "ERR" or "INFO", item.message, item.count > 1 and (" x" .. item.count) or ""))
+        end
+    end
+    local pageCount = math.max(1, math.ceil(#entries / 8))
+    v44.logPage = clamp(v44.logPage, 1, pageCount)
+    local lines = {string.format("LOG %d/%d | %d eventos | %s", v44.logPage, pageCount, #entries, v44.errorsOnly and "ERR" or "ALL")}
+    for i = (v44.logPage-1)*8+1, math.min(v44.logPage*8, #entries) do table.insert(lines, entries[i]) end
+    logLabel.Text = table.concat(lines, "\n")
+    logLabel.Size = UDim2.new(1, -7, 0, math.max(48, #lines * 64))
+end
+button("REFRESH DIAGNOSTICS", refreshDiagnostics)
+button("CLEAR LOG", function()
+    clearTable(diagnostics.entries)
+    clearTable(v44.log)
+    v44.logPage = 1
+    diagnostics.errors = 0
+    diagnostics.last = "Log borrado"
+    refreshDiagnostics()
+end)
+
+button("LOG: OLDER", function() v44.logPage = v44.logPage + 1; refreshDiagnostics() end)
+button("LOG: NEWER", function() v44.logPage = math.max(1, v44.logPage - 1); refreshDiagnostics() end)
+button("LOG: ALL / ERRORS", function() v44.errorsOnly = not v44.errorsOnly; v44.logPage = 1; refreshDiagnostics() end)
+local fpsFrames, fpsElapsed, statElapsed, rgbElapsed, rgbUpdate = 0, 0, 0, 0, 0
+local function readPing()
+    local ok, value = pcall(function()
+        return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+    end)
+    if ok and type(value) == "number" and value >= 0 then
+        return string.format("Ping: %.0f ms", value)
+    end
+    return "Ping: no disponible"
+end
+
+table.insert(connections, RunService.RenderStepped:Connect(function(dt)
+    if not active then return end
+    fpsFrames = fpsFrames + 1
+    fpsElapsed = fpsElapsed + dt
+    statElapsed = statElapsed + dt
+    if fpsElapsed >= 0.5 then
+        local fps = fpsFrames / fpsElapsed
+        v44.lastFps = fps
+        v44.totalFrames = v44.totalFrames + fpsFrames
+        v44.totalTime = v44.totalTime + fpsElapsed
+        v44.sampleMin = math.min(v44.sampleMin or fps, fps)
+        v44.sampleMax = math.max(v44.sampleMax or fps, fps)
+        table.insert(v44.sampleHistory, fps)
+        if #v44.sampleHistory > 48 then table.remove(v44.sampleHistory, 1) end
+        fpsElapsed, fpsFrames = 0, 0
+        if frame.Visible and selectedTab == "Stats" and not settings.PerformanceMode then
+            fpsLabel.Text = string.format("FPS: %.0f", fps)
+            if v44.drawGraph then v44.drawGraph() end
+        end
+    end
+    if statElapsed >= (settings.PerformanceMode and 2 or 1) then
+        statElapsed = 0
+        -- Una muestra de red por intervalo para el informe y las alertas.
+        if active then
+            v44.lastPing = readPing()
+            local ok, memory = pcall(function() return Stats:GetTotalMemoryUsageMb() end)
+            v44.lastMemory = ok and type(memory) == "number" and string.format("Memory: %.0f MB", memory) or "Memory: no disponible"
+        end
+        if frame.Visible and selectedTab == "Stats" then
+            if v44.lastFps then fpsLabel.Text = string.format("FPS: %.0f", v44.lastFps) end
+            pingLabel.Text = v44.lastPing
+            refreshDiagnostics()
+            if v44.drawGraph then v44.drawGraph() end
+        end
+        if v44.refreshHUD then v44.refreshHUD() end
+        if v44.autoSave then v44.autoSave() end
+        if v45.tick then v45.tick() end
+        if v47.sample then v47.sample() end
+    end
+    if settings.RGBMenu and not settings.PerformanceMode and frame.Visible then
+        rgbElapsed = (rgbElapsed + dt * 0.2) % 1
+        rgbUpdate = rgbUpdate + dt
+        if rgbUpdate >= 1/settings.InterfaceHz then
+            rgbUpdate = 0
+            stroke.Color = Color3.fromHSV(rgbElapsed, 0.85, 1)
+        end
+    end
+    if v47.animate then v47.animate(dt) end
+end))
+
+container = pages.Menu
+visualToggle("RGBMenu", "RGB Border")
+slider("MenuOpacity", "Menu opacity", 40, 100, 5, "%")
+local themeButton = button("THEME: " .. theme().name, function()
+    settings.Theme = settings.Theme % #themes + 1
+    applyTheme()
+end)
+table.insert(refreshers, function() themeButton.Text = "THEME: " .. theme().name end)
+local menuHelp = info("", 60)
+table.insert(refreshers, function()
+    menuHelp.Text = settings.MenuKey .. ": mostrar menu. " .. settings.CloseKey .. ": cerrar completamente. " .. settings.ManualKey .. ": Ragebot manual (si esta activado)."
+end)
+button("MINIMIZE", function()
+    closeDropdown()
+    if ui.cancelKeyCapture then ui.cancelKeyCapture() end
+    frame.Visible = false
+end)
+
+container = pages.Settings
+local statusLabel
+button("SAVE VISUAL SETTINGS", function()
+    statusLabel.Text = savePreferences()
+end)
+local function disableGameFunctions()
+    for name in pairs(buttons) do
+        settings[name] = false
+        styleToggle(name)
+    end
+    if v46.syncCamera then v46.syncCamera() end
+    if v47.stopScene then v47.stopScene() end
+    v48.v49.stop(false)
+    for _, module in pairs({v48.gameplay, v48.extras, v48.effects}) do
+        if module and module.Stop then local ok, err = pcall(module.Stop); if not ok then record("Stop: " .. tostring(err), true) end end
+    end
+    v48.releaseInput()
+    closeDropdown()
+    setOriginalTarget(nil)
+    setRageTarget(nil, "NONE")
+    if resetRagebot then resetRagebot() end
+    restoreCollisions()
+    if stopFly then stopFly() end
+    clearHighlights()
+end
+button("RESET SETTINGS", function()
+    if ui.cancelKeyCapture then ui.cancelKeyCapture() end
+    disableGameFunctions()
+    testMode = false
+    if ui.resetTestStatus then ui.resetTestStatus() end
+    for key, value in pairs(defaults) do settings[key] = value end
+    speedButton.Text = "FLY SPEED: " .. settings.FlySpeed
+    -- Sobrescribir JSON con valores iniciales impide recuperar datos antiguos.
+    statusLabel.Text = "Configuracion inicial restaurada. " .. savePreferences()
+    applyTheme()
+end)
+button("CLOSE EVERYTHING", function() if cleanup then cleanup() end end)
+statusLabel = info("Guarda preferencias visuales y atajos; nunca activa funciones de juego al cargar. JSON depende de la API local disponible.", 90)
+
+info("KEYBINDS", 26)
+local keyControls = {}
+local capturedKey = nil
+local keyStatus = nil
+local keyLabels = {MenuKey = "SHOW MENU", ManualKey = "RAGEBOT MANUAL", CloseKey = "CLOSE EVERYTHING"}
+local function refreshKeyControls()
+    for _, key in ipairs(keyNames) do
+        local control = keyControls[key]
+        if control then
+            control.Text = keyLabels[key] .. ": " .. (capturedKey == key and "PRESS KEY..." or settings[key])
+            control.BackgroundColor3 = capturedKey == key and theme().on or theme().button
+        end
+    end
+end
+ui.cancelKeyCapture = function()
+    capturedKey = nil
+    ui.captureKey = nil
+    refreshKeyControls()
+end
+for _, key in ipairs(keyNames) do
+    local thisKey = key
+    keyControls[thisKey] = button(keyLabels[thisKey], function()
+        capturedKey = thisKey
+        keyStatus.Text = "Pulsa una tecla permitida. Escape cancela."
+        ui.captureKey = function(name)
+            if name == "Escape" then
+                ui.cancelKeyCapture()
+                keyStatus.Text = "Cambio cancelado."
+                return
+            end
+            if not validKeys[name] then
+                keyStatus.Text = "Tecla no permitida. Usa F1-F12, teclas de navegacion o letras libres."
+                return
+            end
+            for _, other in ipairs(keyNames) do
+                if other ~= thisKey and settings[other] == name then
+                    keyStatus.Text = "Tecla ya asignada a " .. keyLabels[other] .. "."
+                    return
+                end
+            end
+            settings[thisKey] = name
+            ui.cancelKeyCapture()
+            keyStatus.Text = "Atajo cambiado. Auto Save o Save Visual Settings conserva los cambios."
+            refreshControls()
+            record("Atajo actualizado: " .. thisKey .. " = " .. name)
+        end
+        refreshKeyControls()
+    end)
+end
+button("RESET KEYBINDS", function()
+    ui.cancelKeyCapture()
+    for _, key in ipairs(keyNames) do settings[key] = defaults[key] end
+    keyStatus.Text = "Atajos originales restaurados."
+    refreshControls()
+end)
+keyStatus = info("Selecciona un atajo para cambiarlo. Guardar conserva los cambios.", 65)
+table.insert(refreshers, refreshKeyControls)
+
+-- Modo de prueba sin teletransporte, clics ni acciones de combate.
+-- Solo se permite activar en Roblox Studio; nunca se persiste.
+info("TEST MODE (STUDIO ONLY)", 26)
+local testStatus
+local testButton
+local function refreshTest()
+    testButton.Text = "TEST MODE: " .. (testMode and "ON" or "OFF")
+    testButton.BackgroundColor3 = testMode and theme().on or theme().button
+end
+testButton = button("TEST MODE: OFF", function()
+    if not RunService:IsStudio() then
+        testStatus.Text = "Solo disponible en Roblox Studio. No ejecuta pruebas en partidas publicas o privadas de RIVALS."
+        record("Test Mode no disponible fuera de Studio")
+        return
+    end
+    testMode = not testMode
+    -- Tanto al entrar como al salir, deja todas las funciones apagadas.
+    disableGameFunctions()
+    refreshControls()
+    refreshTest()
+    testStatus.Text = testMode and "Modo seguro: funciones de juego apagadas. Puedes probar la interfaz." or "Modo de pruebas desactivado."
+end)
+table.insert(refreshers, refreshTest)
+button("RUN UI SELF-TEST", function()
+    if not testMode or not RunService:IsStudio() then
+        testStatus.Text = "Activa TEST MODE en Studio primero."
+        return
+    end
+    local passed, total, failures = 0, 0, {}
+    local function check(name, fn)
+        total = total + 1
+        local ok, result = pcall(fn)
+        if ok and result then passed = passed + 1 else table.insert(failures, name) end
+    end
+    check("Pestanas", function()
+        for _, name in ipairs(tabNames) do if not pages[name] or not tabButtons[name] then return false end end
+        return true
+    end)
+    check("Selectores separados", function()
+        return targetButton ~= rageTargetButton and #dropdowns == 2
+    end)
+    check("Sin acciones de juego", function()
+        -- Los selectores pueden probarse, pero no se activa ninguna funcion.
+        for name in pairs(buttons) do if settings[name] then return false end end
+        return testMode and RunService:IsStudio()
+    end)
+    check("Preferencias false", function()
+        return normalizedPreferences({ShowFOV = false}).ShowFOV == false
+    end)
+    check("Limites y campos", function()
+        local normalized = normalizedPreferences({FOV = 9999, Theme = 99, Aimbot = true})
+        return normalized.FOV == 700 and normalized.Theme == #themes and normalized.Aimbot == nil
+    end)
+    check("Atajos unicos", function()
+        local seen = {}
+        for _, key in ipairs(keyNames) do
+            if not validKeys[settings[key]] or seen[settings[key]] then return false end
+            seen[settings[key]] = true
+        end
+        return true
+    end)
+    check("JSON round trip", function()
+        local expected = normalizedPreferences(settings)
+        local actual = HttpService:JSONDecode(HttpService:JSONEncode(expected))
+        for k, v in pairs(expected) do if actual[k] ~= v then return false end end
+        return true
+    end)
+    testStatus.Text = string.format("UI self-test: %d/%d OK. %s", passed, total, #failures == 0 and "No prueba combate ni Xeno." or table.concat(failures, ", "))
+    record(testStatus.Text, passed ~= total)
+end)
+testStatus = info("Prueba de interfaz y configuracion en Studio. No prueba la API de RIVALS ni del executor.", 88)
+ui.resetTestStatus = function()
+    testStatus.Text = "Prueba de interfaz y configuracion en Studio. No prueba la API de RIVALS ni del executor."
+end
+-- V4.4: UI extensions. Use a scoped block to stay within Lua's local-variable limit.
+do
+    local function connect(signal, callback)
+        table.insert(connections, signal:Connect(function(...)
+            if not active then return end
+            local ok, err = pcall(callback, ...)
+            if not ok then record("UI: " .. tostring(err), true) end
+        end))
+    end
+    local function newTextBox(label, value)
+        local input = Instance.new("TextBox")
+        layoutOrder = layoutOrder + 1
+        input.LayoutOrder = layoutOrder
+        input.Size = UDim2.new(1, -7, 0, 34)
+        input.Text = value or ""
+        input.PlaceholderText = label
+        input.ClearTextOnFocus = false
+        input.Font = Enum.Font.Gotham
+        input.TextSize = 13
+        input.TextColor3 = Color3.new(1,1,1)
+        input.PlaceholderColor3 = Color3.fromRGB(180,180,190)
+        input.ZIndex = 4
+        themePart(input, "BackgroundColor3", "holder")
+        input.Parent = container
+        Instance.new("UICorner", input).CornerRadius = UDim.new(0,7)
+        return input
+    end
+
+    -- Window scale respects available viewport; the desired scale stays saved.
+    local menuScale = Instance.new("UIScale", frame)
+    v45.menuScale = menuScale
+    local function applyScale()
+        local cam = workspace.CurrentCamera
+        local requested = settings.UIScale / 100
+        local width = settings.CompactMode and math.min(320, settings.MenuWidth) or settings.MenuWidth
+        local height = settings.CompactMode and math.min(350, settings.MenuHeight) or settings.MenuHeight
+        frame.Size = UDim2.fromOffset(width, height)
+        local effective = requested
+        if cam then
+            local size = cam.ViewportSize
+            if size.X > 0 and size.Y > 0 then
+                effective = math.min(requested, math.max(0.1, (size.X - 20)/width), math.max(0.1, (size.Y - 20)/height))
+                local pos = frame.AbsolutePosition
+                local x = clamp(pos.X, 0, math.max(0, size.X - width*effective))
+                local y = clamp(pos.Y, 0, math.max(0, size.Y - height*effective))
+                if math.abs(x-pos.X)>1 or math.abs(y-pos.Y)>1 then frame.Position = UDim2.fromOffset(x,y) end
+            end
+        end
+        if math.abs(menuScale.Scale-effective)>0.001 then menuScale.Scale = effective end
+    end
+
+    v45.applyScale = applyScale
+
+    -- Optional local notifications, no animation, auto-hide.
+    local toast = Instance.new("TextLabel")
+    toast.Name = "V44Notification"
+    toast.AnchorPoint = Vector2.new(0.5,0)
+    toast.Position = UDim2.new(0.5,0,0,12)
+    toast.Size = UDim2.new(0.9,0,0,36)
+    local toastLimit = Instance.new("UISizeConstraint",toast)
+    toastLimit.MaxSize = Vector2.new(380,36)
+    toast.TextWrapped = true
+    toast.TextColor3 = Color3.new(1,1,1)
+    toast.Font = Enum.Font.GothamBold
+    toast.TextSize = 13
+    toast.ZIndex = 20
+    toast.Visible = false
+    themePart(toast,"BackgroundColor3","on")
+    toast.Parent = gui
+    Instance.new("UICorner",toast).CornerRadius = UDim.new(0,8)
+    function v44.notify(text)
+        if not active or not settings.Notifications then return end
+        toast.Text = tostring(text):sub(1,130)
+        toast.Visible = true
+        v44.toastUntil = os.clock() + 3
+    end
+
+    -- Performance dashboard with real local samples only.
+    container = pages.Stats
+    info("ADVANCED STATS", 24)
+    local summary = info("FPS MIN / AVG / MAX: --", 50)
+    local memoryLabel = info("Memory: --", 28)
+    local timerLabel = info("Session: 00:00:00", 28)
+    local chartCaption = info("FPS HISTORY | 48 samples", 24)
+    local graph = Instance.new("Frame")
+    layoutOrder = layoutOrder + 1
+    graph.LayoutOrder = layoutOrder
+    graph.Size = UDim2.new(1,-7,0,112)
+    graph.ClipsDescendants = true
+    graph.BorderSizePixel = 0
+    themePart(graph,"BackgroundColor3","holder")
+    graph.ZIndex = 4
+    graph.Parent = container
+    Instance.new("UICorner",graph).CornerRadius = UDim.new(0,7)
+    local bars = {}
+    for i=1,48 do
+        local bar = Instance.new("Frame")
+        bar.AnchorPoint = Vector2.new(0,1)
+        bar.Position = UDim2.new((i-1)/48,1,1,-2)
+        bar.Size = UDim2.new(1/48,-2,0,0)
+        bar.BorderSizePixel = 0
+        bar.Visible = false
+        themePart(bar,"BackgroundColor3","accent")
+        bar.ZIndex = 5
+        bar.Parent = graph
+        bars[i] = bar
+    end
+    local function sessionTime()
+        local seconds = math.max(0,math.floor(os.clock()-v44.started))
+        return string.format("%02d:%02d:%02d", math.floor(seconds/3600),math.floor(seconds/60)%60,seconds%60)
+    end
+    local function fpsSummary()
+        if not v44.sampleMin or v44.totalTime <= 0 then return "FPS MIN / AVG / MAX: --" end
+        return string.format("FPS MIN %.0f | AVG %.0f | MAX %.0f",v44.sampleMin,v44.totalFrames/v44.totalTime,v44.sampleMax)
+    end
+    function v44.drawGraph()
+        if not frame.Visible or selectedTab ~= "Stats" then return end
+        summary.Text = fpsSummary()
+        memoryLabel.Text = v44.lastMemory
+        timerLabel.Text = "Session: " .. sessionTime()
+        local limit = 60
+        for _, fps in ipairs(v44.sampleHistory) do limit = math.max(limit,fps) end
+        limit = math.ceil(limit/30)*30
+        chartCaption.Text = string.format("FPS HISTORY | %d/48 samples | 0-%.0f FPS",#v44.sampleHistory,limit)
+        local offset = 48-#v44.sampleHistory
+        for i,bar in ipairs(bars) do
+            local fps = v44.sampleHistory[i-offset]
+            bar.Visible = fps ~= nil
+            if fps then bar.Size = UDim2.new(1/48,-2,0,math.max(1,math.floor(107*clamp(fps/limit,0,1)))) end
+        end
+    end
+    button("RESET PERFORMANCE STATS",function()
+        clearTable(v44.sampleHistory)
+        v44.sampleMin,v44.sampleMax,v44.lastFps = nil,nil,nil
+        v44.totalFrames,v44.totalTime = 0,0
+        v45.pingCount,v45.pingTotal,v45.pingMin,v45.pingMax = 0,0,nil,nil
+        v45.statsReset = os.clock()
+        if v47.resetPing then v47.resetPing() end
+        fpsFrames,fpsElapsed = 0,0
+        fpsLabel.Text = "FPS: --"
+        v44.drawGraph()
+        v44.notify("Performance stats reset")
+    end)
+    -- Move advanced metrics ahead of the long diagnostic log.
+    local statsOrder = -20
+    for _,obj in ipairs({summary,memoryLabel,timerLabel,chartCaption,graph}) do
+        obj.LayoutOrder = statsOrder
+        statsOrder = statsOrder+1
+    end
+
+    -- HUD with independent scale and four positions.
+    local hud = Instance.new("TextLabel")
+    hud.Name = "V44PerformanceHUD"
+    hud.Size = UDim2.fromOffset(210,80)
+    hud.TextSize = 13
+    hud.Font = Enum.Font.GothamBold
+    hud.TextColor3 = Color3.new(1,1,1)
+    hud.TextWrapped = true
+    hud.Text = "FPS: --"
+    hud.ZIndex = 2
+    hud.BackgroundTransparency = 0.18
+    themePart(hud,"BackgroundColor3","holder")
+    hud.Parent = gui
+    Instance.new("UICorner",hud).CornerRadius = UDim.new(0,7)
+    local hudScale = Instance.new("UIScale",hud)
+    local corners = {"TOP LEFT", "TOP RIGHT", "BOTTOM LEFT", "BOTTOM RIGHT"}
+    function v44.refreshHUD()
+        applyScale()
+        if toast.Visible and (not settings.Notifications or os.clock() >= (v44.toastUntil or 0)) then toast.Visible = false end
+        hud.Visible = settings.HUDEnabled
+        if not hud.Visible then return end
+        local right = settings.HUDCorner == 2 or settings.HUDCorner == 4
+        local bottom = settings.HUDCorner >= 3
+        hud.AnchorPoint = Vector2.new(right and 1 or 0,bottom and 1 or 0)
+        hud.Position = UDim2.new(right and 1 or 0,right and -12 or 12,bottom and 1 or 0,bottom and -12 or 12)
+        hudScale.Scale = settings.HUDScale/100
+        hud.Text = (v44.lastFps and string.format("FPS: %.0f",v44.lastFps) or "FPS: --") .. " | " .. v44.lastPing .. "\n" .. v44.lastMemory .. "\nSession: " .. sessionTime()
+    end
+    table.insert(refreshers,function() v44.refreshHUD() end)
+
+    container = pages.Menu
+    info("CUSTOM THEME / UI",24)
+    slider("UIScale","UI scale",70,130,5,"%")
+    local colorInputs = {}
+    for _,pair in ipairs({{"CustomBackground","Background HEX"},{"CustomButton","Button HEX"},{"CustomAccent","Accent HEX"}}) do
+        info(pair[2] .. " (#RRGGBB)",24)
+        colorInputs[pair[1]] = newTextBox(pair[2],"#" .. settings[pair[1]])
+    end
+    button("APPLY CUSTOM THEME",function()
+        local values = {}
+        for key,input in pairs(colorInputs) do
+            local value = normalizedHex(input.Text,nil)
+            if not value then v44.notify("Invalid HEX: use RRGGBB"); record("Invalid custom theme color: " .. key,true); return end
+            values[key] = value
+        end
+        for key,value in pairs(values) do settings[key] = value end
+        settings.Theme = 7
+        applyTheme()
+        record("Custom theme applied")
+        v44.notify("Custom theme applied")
+    end)
+    table.insert(refreshers,function()
+        -- Keep uncommitted input while editing; sync only after explicit theme/profile/reset changes.
+        for key,input in pairs(colorInputs) do
+            if v44.lastColorValues == nil or v44.lastColorValues[key] ~= settings[key] then
+                input.Text = "#" .. settings[key]
+            end
+        end
+        v44.lastColorValues = {CustomBackground=settings.CustomBackground,CustomButton=settings.CustomButton,CustomAccent=settings.CustomAccent}
+    end)
+    info("CUSTOM HUD",24)
+    visualToggle("HUDEnabled","Performance HUD")
+    local cornerButton = button("HUD POSITION",function() settings.HUDCorner = settings.HUDCorner%4+1; refreshControls() end)
+    table.insert(refreshers,function() cornerButton.Text = "HUD POSITION: " .. corners[settings.HUDCorner] end)
+    slider("HUDScale","HUD scale",70,150,5,"%")
+
+    container = pages.Settings
+    info("V4.5 PREFERENCES",24)
+    visualToggle("PerformanceMode","Performance Mode")
+    info("Pauses RGB border and refreshes graph, diagnostics and HUD less often. Does not change game graphics or combat settings.",67)
+    visualToggle("Notifications","Notifications")
+    visualToggle("AutoSave","Auto Save")
+    info("Auto Save writes changed visual preferences only, after they have settled. No combat toggles or target selections are saved.",70)
+    function v44.autoSave(force)
+        if not settings.AutoSave then v44.dirtySince=nil; v44.lastObserved=nil; return end
+        local current = normalizedPreferences(settings)
+        local changed, observedChange = false, false
+        for _,key in ipairs(preferenceKeys) do
+            if not v44.lastSaved or current[key] ~= v44.lastSaved[key] then changed=true end
+            if not v44.lastObserved or current[key] ~= v44.lastObserved[key] then observedChange=true end
+        end
+        v44.lastObserved=current
+        if not changed then v44.dirtySince=nil; return end
+        if observedChange or not v44.dirtySince then v44.dirtySince=os.clock() end
+        if force or (not activeSlider and not v45.resizing and os.clock()-v44.dirtySince>=2) then
+            savePreferences()
+            v44.dirtySince=nil
+        end
+    end
+
+    -- Named, bounded profiles; normalized visual data only. Stored separately.
+    local profilesFile = "RivalsPrivateHubV49ClientProfiles.json"
+    local function sanitizeProfiles(source)
+        local out={}
+        if type(source)~="table" then return out end
+        for i=1,3 do
+            local value=source[tostring(i)] or source[i]
+            if type(value)=="table" and type(value.data)=="table" then
+                local name=type(value.name)=="string" and value.name:gsub("[%c]"," "):sub(1,24) or ("Profile "..i)
+                out[tostring(i)]={name=name,data=normalizedPreferences(value.data)}
+            end
+        end
+        return out
+    end
+    local profileSource=_G.PrivateHubV49ClientProfiles or _G.PrivateHubV48ClientProfiles or _G.PrivateHubV47CombinedProfiles or _G.PrivateHubV47VisualProfiles or _G.PrivateHubV46VisualProfiles or _G.RivalsV45Profiles
+    if type(profileSource)~="table" and type(readfile)=="function" then
+        for _, filename in ipairs({profilesFile, "RivalsPrivateHubV45Profiles.json", "RivalsPrivateHubV44Profiles.json"}) do
+            local ok,result=pcall(function() return HttpService:JSONDecode(readfile(filename)) end)
+            if ok and type(result)=="table" then profileSource=result; break end
+        end
+    end
+    if type(profileSource)~="table" then profileSource=_G.RivalsV44Profiles end
+    v44.profiles=sanitizeProfiles(profileSource)
+    local function saveProfiles()
+        _G.PrivateHubV49ClientProfiles=sanitizeProfiles(v44.profiles)
+        if type(writefile)=="function" then
+            local ok,err=pcall(function() writefile(profilesFile,HttpService:JSONEncode(v44.profiles)) end)
+            if ok then return "Profiles saved to JSON and session" end
+            record("Profile JSON: "..tostring(err),true)
+        end
+        return "Profiles saved in session only"
+    end
+    info("VISUAL PROFILES (3 SLOTS)",24)
+    local profileSlot=1
+    local slotButton
+    local profileName=newTextBox("Profile name","")
+    local profileStatus=info("",62)
+    local function refreshProfile()
+        local profile=v44.profiles[tostring(profileSlot)]
+        slotButton.Text="PROFILE "..profileSlot..": "..(profile and profile.name or "EMPTY")
+        profileName.Text=profile and profile.name or ("Profile "..profileSlot)
+    end
+    slotButton=button("PROFILE SLOT",function() profileSlot=profileSlot%3+1; refreshProfile() end)
+    button("SAVE PROFILE",function()
+        local name=profileName.Text:gsub("[%c]"," "):sub(1,24)
+        if not name:match("%S") then name="Profile "..profileSlot end
+        v44.profiles[tostring(profileSlot)]={name=name,data=normalizedPreferences(settings)}
+        profileStatus.Text=saveProfiles()
+        refreshProfile()
+        v44.notify("Profile saved: "..name)
+    end)
+    button("LOAD PROFILE",function()
+        local profile=v44.profiles[tostring(profileSlot)]
+        if not profile then profileStatus.Text="Slot empty"; return end
+        -- Do not overwrite autosave choice or favorites when switching visual profiles.
+        local auto,favorites=settings.AutoSave,settings.Favorites
+        applyPreferences(profile.data)
+        settings.AutoSave,settings.Favorites=auto,favorites
+        closeDropdown()
+        applyTheme()
+        profileStatus.Text="Loaded: "..profile.name.." (visual preferences only)"
+        v44.notify(profileStatus.Text)
+    end)
+    button("DELETE PROFILE",function()
+        v44.profiles[tostring(profileSlot)]=nil
+        profileStatus.Text=saveProfiles()
+        refreshProfile()
+        v44.notify("Profile deleted")
+    end)
+    refreshProfile()
+
+    -- Search and favorites navigate to existing controls; never trigger a gameplay action.
+    local function favoritesSet()
+        local set={}
+        for id in settings.Favorites:gmatch("[^\n]+") do set[id]=true end
+        return set
+    end
+    local function toggleFavorite(entry)
+        local set=favoritesSet()
+        if set[entry.id] then
+            set[entry.id]=nil
+        else
+            local count=0
+            for _,item in ipairs(v44.catalog) do if set[item.id] then count=count+1 end end
+            if count>=20 then v44.notify("Favorites limit: 20"); return end
+            set[entry.id]=true
+        end
+        local ordered={}
+        for _,item in ipairs(v44.catalog) do
+            if set[item.id] and #ordered<20 then table.insert(ordered,item.id) end
+        end
+        settings.Favorites=table.concat(ordered,"\n")
+    end
+    local function navigate(entry)
+        if not entry or not pages[entry.page] or not entry.control.Parent then return end
+        selectTab(entry.page)
+        task.defer(function()
+            if not active or selectedTab~=entry.page or not entry.control.Parent then return end
+            local page=pages[entry.page]
+            local scale=math.max(menuScale.Scale,0.01)
+            local y=page.CanvasPosition.Y+(entry.control.AbsolutePosition.Y-page.AbsolutePosition.Y)/scale
+            local maximum=math.max(0,page.AbsoluteCanvasSize.Y-page.AbsoluteWindowSize.Y)
+            page.CanvasPosition=Vector2.new(0,clamp(y-5,0,maximum))
+        end)
+    end
+    local views={}
+    local function makeView(pageName,onlyFavorites)
+        container=pages[pageName]
+        local view={rows={},page=1,onlyFavorites=onlyFavorites}
+        views[pageName]=view
+        info(onlyFavorites and "FAVORITES | up to 20 shortcuts" or "SEARCH ALL CONTROLS",26)
+        if not onlyFavorites then view.input=newTextBox("Search functions...","") end
+        view.status=info("",45)
+        for i=1,8 do
+            local row=Instance.new("Frame")
+            layoutOrder=layoutOrder+1
+            row.LayoutOrder=layoutOrder
+            row.Size=UDim2.new(1,-7,0,34)
+            row.BackgroundTransparency=1
+            row.Visible=false
+            row.ZIndex=4
+            row.Parent=container
+            local go=Instance.new("TextButton")
+            go.Size=UDim2.new(1,-44,1,0)
+            go.TextTruncate=Enum.TextTruncate.AtEnd
+            go.Font=Enum.Font.GothamBold
+            go.TextSize=12
+            go.TextColor3=Color3.new(1,1,1)
+            go.ZIndex=5
+            themePart(go,"BackgroundColor3","button")
+            go.Parent=row
+            Instance.new("UICorner",go).CornerRadius=UDim.new(0,6)
+            local star=Instance.new("TextButton")
+            star.Position=UDim2.new(1,-40,0,0)
+            star.Size=UDim2.fromOffset(40,34)
+            star.Font=Enum.Font.GothamBold
+            star.TextSize=12
+            star.TextColor3=Color3.new(1,1,1)
+            star.ZIndex=5
+            themePart(star,"BackgroundColor3","button")
+            star.Parent=row
+            Instance.new("UICorner",star).CornerRadius=UDim.new(0,6)
+            local data={row=row,go=go,star=star}
+            view.rows[i]=data
+            connect(go.Activated,function() navigate(data.entry) end)
+            connect(star.Activated,function()
+                if data.entry then toggleFavorite(data.entry); if v44.refreshLists then v44.refreshLists() end end
+            end)
+        end
+        button("PREVIOUS PAGE",function() view.page=math.max(1,view.page-1); v44.refreshLists() end)
+        button("NEXT PAGE",function() view.page=view.page+1; v44.refreshLists() end)
+        if onlyFavorites then
+            button("CLEAR FAVORITES",function() settings.Favorites=""; v44.refreshLists() end)
+        else
+            connect(view.input:GetPropertyChangedSignal("Text"),function() view.page=1; v44.refreshLists() end)
+        end
+    end
+    makeView("Search",false)
+    makeView("Favorites",true)
+    function v44.refreshLists()
+        if selectedTab ~= "Search" and selectedTab ~= "Favorites" then return end
+        local fav=favoritesSet()
+        for name,view in pairs(views) do
+            if name == selectedTab then
+            local query=view.input and view.input.Text:lower():sub(1,80) or ""
+            local matches={}
+            for _,entry in ipairs(v44.catalog) do
+                if (not view.onlyFavorites or fav[entry.id]) and (query=="" or (entry.label.." "..entry.page):lower():find(query,1,true)) then
+                    table.insert(matches,entry)
+                end
+            end
+            local count=math.max(1,math.ceil(#matches/8))
+            view.page=clamp(view.page,1,count)
+            view.status.Text=string.format("%d controls | Page %d/%d\nSelect to open; + / - to favorite",#matches,view.page,count)
+            for i,data in ipairs(view.rows) do
+                local entry=matches[(view.page-1)*8+i]
+                data.entry=entry
+                data.row.Visible=entry~=nil
+                if entry then
+                    data.go.Text=entry.page.." / "..entry.label
+                    data.star.Text=fav[entry.id] and "-" or "+"
+                    data.star.BackgroundColor3=fav[entry.id] and theme().on or theme().button
+                end
+            end
+            end
+        end
+    end
+    table.insert(refreshers,v44.refreshLists)
+    v44.refreshLists()
+    v44.refreshHUD()
+end
+
+-- V4.5: UI and preference extensions. No aim trainer or new gameplay mechanics.
+do
+    local function connect(signal, callback)
+        table.insert(connections, signal:Connect(function(...)
+            if not active then return end
+            local ok, err = pcall(callback, ...)
+            if not ok then record("V4.5 UI: " .. tostring(err), true) end
+        end))
+    end
+    local function textBox(placeholder, multiline, height)
+        local input = Instance.new("TextBox")
+        layoutOrder = layoutOrder + 1
+        input.LayoutOrder = layoutOrder
+        input.Size = UDim2.new(1, -7, 0, height or 34)
+        input.Text = ""
+        input.PlaceholderText = placeholder
+        input.ClearTextOnFocus = false
+        input.MultiLine = multiline == true
+        input.TextWrapped = multiline == true
+        input.TextXAlignment = Enum.TextXAlignment.Left
+        input.TextYAlignment = multiline and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center
+        input.Font = Enum.Font.Code
+        input.TextSize = 12
+        input.TextColor3 = Color3.new(1,1,1)
+        input.PlaceholderColor3 = Color3.fromRGB(180,180,190)
+        input.ZIndex = 4
+        themePart(input, "BackgroundColor3", "holder")
+        input.Parent = container
+        Instance.new("UICorner", input).CornerRadius = UDim.new(0,7)
+        local pad = Instance.new("UIPadding",input)
+        pad.PaddingLeft, pad.PaddingRight = UDim.new(0,6), UDim.new(0,6)
+        pad.PaddingTop, pad.PaddingBottom = UDim.new(0,4), UDim.new(0,4)
+        return input
+    end
+    local function duration(seconds)
+        seconds = math.max(0, math.floor(seconds))
+        return string.format("%02d:%02d:%02d", math.floor(seconds/3600), math.floor(seconds/60)%60, seconds%60)
+    end
+    local function sessionDuration() return duration(os.clock() - v44.started) end
+    local function samePreferences(a,b)
+        if not a or not b then return false end
+        for _,k in ipairs(preferenceKeys) do if a[k] ~= b[k] then return false end end
+        return true
+    end
+    local function snapshot()
+        local data = normalizedPreferences(settings)
+        -- The autosave decision is explicit; undo/redo never changes it.
+        data.AutoSave = nil
+        return data
+    end
+    local function boundedPush(stack, value)
+        table.insert(stack, value)
+        if #stack > 30 then table.remove(stack, 1) end
+    end
+    -- Observe changes as a group. Continuous slider / resize changes become one edit.
+    v45.committed = snapshot()
+    v45.observed = snapshot()
+    function v45.observe(force)
+        if v45.restoring then return end
+        local now = snapshot()
+        if not samePreferences(now,v45.observed) then
+            v45.observed, v45.changedAt = now, os.clock()
+        end
+        if samePreferences(now,v45.committed) then v45.changedAt = nil; return end
+        if force or (not activeSlider and not v45.resizing and v45.changedAt and os.clock()-v45.changedAt >= 0.6) then
+            boundedPush(v45.undo, v45.committed)
+            clearTable(v45.redo)
+            v45.committed, v45.changedAt = now, nil
+        end
+    end
+    local function restoreSnapshot(data)
+        local autosave = settings.AutoSave
+        v45.restoring = true
+        applyPreferences(data)
+        settings.AutoSave = autosave
+        v45.committed, v45.observed = snapshot(), snapshot()
+        v45.changedAt = nil
+        closeDropdown()
+        if ui.cancelKeyCapture then ui.cancelKeyCapture() end
+        local ok,err = pcall(applyTheme)
+        v45.restoring = false
+        if not ok then record("Preferences refresh: "..tostring(err), true) end
+    end
+    local function undoPreference()
+        v45.observe(true)
+        local previous = table.remove(v45.undo)
+        if not previous then return false end
+        boundedPush(v45.redo, snapshot())
+        restoreSnapshot(previous)
+        return true
+    end
+    local function redoPreference()
+        v45.observe(true)
+        local nextValue = table.remove(v45.redo)
+        if not nextValue then return false end
+        boundedPush(v45.undo, snapshot())
+        restoreSnapshot(nextValue)
+        return true
+    end
+    -- Dashboard and Safe Mode. Never restore active gameplay settings on unlock.
+    container = pages.Home
+    info("DASHBOARD", 26)
+    local dashboard = info("Loading...", 104)
+    local safeButton
+    safeButton = button("SAFE MODE: ON", function()
+        disableGameFunctions()
+        v45.safe = not v45.safe
+        applyVisuals()
+        v45.refreshDashboard()
+        record(v45.safe and "Safe Mode enabled" or "Safe Mode exited; gameplay toggles remain off")
+        if v44.notify then v44.notify(v45.safe and "Safe Mode enabled" or "Safe Mode exited") end
+    end)
+    local safeHelp = info("Safe Mode starts ON. Exit explicitly to unlock the original controls; all gameplay toggles stay off.", 65)
+    local function openPage(name)
+        frame.Visible = true
+        selectTab(name)
+    end
+    button("OPEN FAVORITES", function() openPage("Favorites") end)
+    button("OPEN PERFORMANCE", function() openPage("Stats") end)
+    button("OPEN VISUAL SETTINGS", function() openPage("Menu") end)
+    button("OPEN SETTINGS", function() openPage("Settings") end)
+    button("OPEN SEARCH", function() openPage("Search") end)
+    -- Safe Mode is also available on the dashboard when other UI is minimized.
+    function v45.refreshDashboard()
+        safeButton.Text = "SAFE MODE: " .. (v45.safe and "ON" or "OFF")
+        safeButton.BackgroundColor3 = v45.safe and theme().on or theme().button
+        safeHelp.Text = settings.Language == "ES"
+            and "El modo seguro inicia activado. Al salir, las funciones de juego permanecen apagadas."
+            or "Safe Mode starts ON. Exit explicitly to unlock the original controls; all gameplay toggles stay off."
+        if not frame.Visible or selectedTab ~= "Home" then return end
+        local count = 0
+        for name in pairs(buttons) do if settings[name] then count = count + 1 end end
+        local fps = v44.lastFps and string.format("%.0f",v44.lastFps) or "--"
+        if settings.Language == "ES" then
+            dashboard.Text = string.format("FPS: %s | %s\nSesion: %s | Errores: %d\nFunciones activas: %d | Modo seguro: %s\n%s", fps,v44.lastPing,sessionDuration(),diagnostics.errors,count,v45.safe and "SI" or "NO",v44.lastMemory)
+        else
+            dashboard.Text = string.format("FPS: %s | %s\nSession: %s | Errors: %d\nActive functions: %d | Safe Mode: %s\n%s", fps,v44.lastPing,sessionDuration(),diagnostics.errors,count,v45.safe and "ON" or "OFF",v44.lastMemory)
+        end
+    end
+    table.insert(refreshers,v45.refreshDashboard)
+
+    -- Navigation-only floating shortcuts, available on touch devices as well.
+    local quickBar = Instance.new("Frame")
+    quickBar.Name = "V45QuickAccess"
+    quickBar.AnchorPoint = Vector2.new(0.5,1)
+    quickBar.Position = UDim2.new(0.5,0,1,-12)
+    quickBar.Size = UDim2.new(0.94,0,0,40)
+    quickBar.ZIndex = 90
+    themePart(quickBar,"BackgroundColor3","holder")
+    quickBar.Parent = gui
+    Instance.new("UICorner",quickBar).CornerRadius = UDim.new(0,9)
+    local quickLimit = Instance.new("UISizeConstraint",quickBar)
+    quickLimit.MaxSize = Vector2.new(450,40)
+    local quickLayout = Instance.new("UIListLayout",quickBar)
+    quickLayout.FillDirection = Enum.FillDirection.Horizontal
+    quickLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    quickLayout.Padding = UDim.new(0,3)
+    quickLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    quickLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    local quickButtons = {}
+    for i,name in ipairs({"Home","Favorites","Stats","Settings"}) do
+        local targetPage = name
+        local b = Instance.new("TextButton")
+        b.Text = name
+        b.Size = UDim2.new(0.25,-5,1,-6)
+        b.LayoutOrder = i
+        b.ZIndex = 91
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 11
+        b.TextScaled = false
+        b.TextTruncate = Enum.TextTruncate.AtEnd
+        b.TextColor3 = Color3.new(1,1,1)
+        themePart(b,"BackgroundColor3","button")
+        b.Parent = quickBar
+        Instance.new("UICorner",b).CornerRadius = UDim.new(0,6)
+        quickButtons[name] = b
+        connect(b.Activated,function() openPage(targetPage) end)
+    end
+    local reopen = Instance.new("TextButton")
+    reopen.Name = "V45ReopenMenu"
+    reopen.Text = "OPEN HUB"
+    reopen.AnchorPoint = Vector2.new(0.5,1)
+    reopen.Position = UDim2.new(0.5,0,1,-12)
+    reopen.Size = UDim2.fromOffset(134,40)
+    reopen.ZIndex = 92
+    reopen.Font = Enum.Font.GothamBold
+    reopen.TextSize = 13
+    reopen.TextColor3 = Color3.new(1,1,1)
+    themePart(reopen,"BackgroundColor3","on")
+    reopen.Parent = gui
+    Instance.new("UICorner",reopen).CornerRadius = UDim.new(0,7)
+    connect(reopen.Activated,function() openPage(selectedTab) end)
+    local function refreshQuickAccess()
+        quickBar.Visible = settings.QuickAccess
+        reopen.Visible = not settings.QuickAccess and not frame.Visible
+    end
+    connect(frame:GetPropertyChangedSignal("Visible"),refreshQuickAccess)
+    table.insert(refreshers,refreshQuickAccess)
+
+    -- Resizable menu with independent saved dimensions. Compact mode is reversible.
+    container = pages.Menu
+    info("WINDOW & ACCESSIBILITY",26)
+    visualToggle("QuickAccess","Quick Access")
+    visualToggle("CompactMode","Compact Mode")
+    slider("MenuWidth","Menu width",300,760,10," px")
+    slider("MenuHeight","Menu height",320,900,10," px")
+    button("RESET WINDOW SIZE",function()
+        settings.MenuWidth,settings.MenuHeight,settings.CompactMode = 400,460,false
+        refreshControls()
+    end)
+    info("Drag the title to move; drag the lower-right handle to resize. Touch and mouse supported.",65)
+    local grip = Instance.new("TextButton")
+    grip.Name = "V45ResizeHandle"
+    grip.AnchorPoint = Vector2.new(1,1)
+    grip.Position = UDim2.new(1,-2,1,-2)
+    grip.Size = UDim2.fromOffset(24,16)
+    grip.Text = "///"
+    grip.TextSize = 12
+    grip.Font = Enum.Font.GothamBold
+    grip.TextColor3 = Color3.new(1,1,1)
+    grip.ZIndex = 99
+    themePart(grip,"BackgroundColor3","on")
+    grip.Parent = frame
+    Instance.new("UICorner",grip).CornerRadius = UDim.new(0,4)
+    local resizeInput, startX, startY, startW, startH, startScale
+    connect(grip.InputBegan,function(input)
+        if resizeInput then return end
+        local kind = input.UserInputType
+        if kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch then return end
+        v45.observe(true)
+        resizeInput, v45.resizing = input, true
+        startX,startY = input.Position.X,input.Position.Y
+        startScale = math.max(0.1,v45.menuScale.Scale)
+        startW,startH = frame.Size.X.Offset,frame.Size.Y.Offset
+    end)
+    connect(UIS.InputChanged,function(input)
+        if not resizeInput then return end
+        if (resizeInput.UserInputType == Enum.UserInputType.Touch and input == resizeInput)
+            or (resizeInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement) then
+            settings.CompactMode = false
+            settings.MenuWidth = clamp(math.floor(startW + (input.Position.X-startX)/startScale + 0.5),300,760)
+            settings.MenuHeight = clamp(math.floor(startH + (input.Position.Y-startY)/startScale + 0.5),320,900)
+            -- Update size only during drag; refresh all controls once released.
+            v45.applyScale()
+        end
+    end)
+    connect(UIS.InputEnded,function(input)
+        if resizeInput and (input == resizeInput or (resizeInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1)) then
+            resizeInput,v45.resizing = nil,false
+            refreshControls()
+            v45.observe(true)
+        end
+    end)
+    connect(UIS.WindowFocusReleased,function()
+        if resizeInput then resizeInput,v45.resizing = nil,false; refreshControls() end
+    end)
+
+    -- Crosshair V2: a visual overlay only; preserves original default cross shape.
+    local dot = Instance.new("Frame")
+    dot.Name = "CenterDot"
+    dot.AnchorPoint = Vector2.new(0.5,0.5)
+    dot.Position = UDim2.fromOffset(0,0)
+    dot.BorderSizePixel = 0
+    dot.ZIndex = 1
+    dot.Parent = crosshair
+    Instance.new("UICorner",dot).CornerRadius = UDim.new(1,0)
+    local ring = Instance.new("Frame")
+    ring.Name = "Outline"
+    ring.AnchorPoint = Vector2.new(0.5,0.5)
+    ring.Position = UDim2.fromOffset(0,0)
+    ring.BackgroundTransparency = 1
+    ring.BorderSizePixel = 0
+    ring.ZIndex = 1
+    ring.Parent = crosshair
+    local ringCorner = Instance.new("UICorner",ring)
+    local ringStroke = Instance.new("UIStroke",ring)
+    ringStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    function v45.applyCrosshair()
+        local shape = settings.CrosshairShape
+        local color = palette[settings.CrosshairColor][2]
+        local alpha = 1-settings.CrosshairOpacity/100
+        local radius = settings.CrosshairSize
+        dot.Visible = shape == 2
+        dot.BackgroundColor3,dot.BackgroundTransparency = color,alpha
+        local dotSize = math.max(settings.CrosshairThickness,math.floor(radius/2))
+        dot.Size = UDim2.fromOffset(dotSize,dotSize)
+        ring.Visible = shape == 3 or shape == 5
+        local side = radius*2
+        if shape == 5 then side = math.max(4,math.floor(side/math.sqrt(2)+0.5)) end
+        ring.Size = UDim2.fromOffset(side,side)
+        ring.Rotation = shape == 5 and 45 or 0
+        ringCorner.CornerRadius = shape == 5 and UDim.new(0,0) or UDim.new(1,0)
+        ringStroke.Color,ringStroke.Thickness,ringStroke.Transparency = color,settings.CrosshairThickness,alpha
+    end
+    container = pages.Visuals
+    info("CUSTOM CROSSHAIR V2",26)
+    local shapeNames = {"Cross","Dot","Circle","T Shape","Diamond"}
+    local shapeButton = button("CROSSHAIR SHAPE",function()
+        settings.CrosshairShape = settings.CrosshairShape%#shapeNames+1
+        refreshControls()
+    end)
+    table.insert(refreshers,function()
+        local names = settings.Language == "ES" and {"Cruz","Punto","Circulo","Forma T","Rombo"} or shapeNames
+        shapeButton.Text = "CROSSHAIR SHAPE: "..names[settings.CrosshairShape]
+    end)
+    slider("CrosshairThickness","Crosshair thickness",1,6,1," px")
+    slider("CrosshairGap","Crosshair gap",0,18,1," px")
+    slider("CrosshairOpacity","Crosshair opacity",10,100,5,"%")
+    button("RESET CROSSHAIR V2",function()
+        for _,key in ipairs({"CrosshairShape","CrosshairThickness","CrosshairGap","CrosshairOpacity","CrosshairSize","CrosshairColor"}) do settings[key]=defaults[key] end
+        refreshControls()
+    end)
+    info("Circle and diamond use size and thickness; gap applies to cross and T. Visual overlays are hidden in Safe Mode.",70)
+
+    -- Configuration import/export. Data only, no execution, no gameplay state.
+    container = pages.Settings
+    info("CONFIG EXPORT / IMPORT",26)
+    local configText = textBox("Paste visual configuration JSON here", true, 146)
+    local configStatus = info("Only visual preferences and UI shortcuts are exported. No scripts or active gameplay state.",65)
+    local function encodeConfig()
+        return HttpService:JSONEncode({format="PrivateHubVisualConfig",version=1,preferences=normalizedPreferences(settings)})
+    end
+    local function decodeConfig(raw)
+        if type(raw)~="string" or #raw==0 or #raw>32768 then return nil,"Invalid size (1-32768 bytes)" end
+        local ok,data=pcall(function() return HttpService:JSONDecode(raw) end)
+        if not ok or type(data)~="table" then return nil,"Invalid JSON" end
+        if data.format~="PrivateHubVisualConfig" or data.version~=1 or type(data.preferences)~="table" then return nil,"Unsupported config format" end
+        local known = 0
+        for _,k in ipairs(preferenceKeys) do if data.preferences[k]~=nil then known=known+1 end end
+        if known==0 then return nil,"No recognized preferences" end
+        -- Require known typed values; normalization clamps ranges and drops unknown keys.
+        for _,k in ipairs(preferenceKeys) do
+            local value=data.preferences[k]
+            if value~=nil and type(value)~=type(defaults[k]) then return nil,"Invalid type: "..k end
+        end
+        return normalizedPreferences(data.preferences)
+    end
+    button("EXPORT VISUAL CONFIG",function()
+        local ok,result=pcall(encodeConfig)
+        if not ok then configStatus.Text="Export failed";record(result,true);return end
+        configText.Text=result
+        configStatus.Text="JSON ready. Select and copy the text manually."
+    end)
+    button("IMPORT VISUAL CONFIG",function()
+        local data,err=decodeConfig(configText.Text)
+        if not data then configStatus.Text=err;record("Config import: "..err,true);return end
+        v45.observe(true)
+        local before=snapshot()
+        local auto=settings.AutoSave
+        applyPreferences(data)
+        settings.AutoSave=auto
+        applyTheme()
+        v45.observe(true)
+        configStatus.Text=samePreferences(before,snapshot()) and "Configuration unchanged" or "Visual configuration imported. Undo available."
+        record("Visual configuration imported")
+    end)
+    button("CLEAR CONFIG TEXT",function() configText.Text="" end)
+    info("PREFERENCE HISTORY",26)
+    local historyLabel=info("Undo: 0 | Redo: 0",30)
+    local function historyStatus()
+        historyLabel.Text=string.format("Undo: %d | Redo: %d",#v45.undo,#v45.redo)
+    end
+    button("UNDO PREFERENCES",function()
+        if not undoPreference() then configStatus.Text="Nothing to undo" else configStatus.Text="Preferences restored" end
+        historyStatus()
+    end)
+    button("REDO PREFERENCES",function()
+        if not redoPreference() then configStatus.Text="Nothing to redo" else configStatus.Text="Preferences restored" end
+        historyStatus()
+    end)
+    button("CLEAR PREFERENCE HISTORY",function()
+        clearTable(v45.undo);clearTable(v45.redo)
+        v45.committed,v45.observed=snapshot(),snapshot()
+        v45.changedAt=nil;historyStatus()
+    end)
+    info("30 edits per direction, grouped during slider movement. History is session-only. Auto Save is not changed by Undo or Import.",75)
+
+    -- Performance alerts: sustained threshold violations, 30-second cooldown.
+    container=pages.Stats
+    info("PERFORMANCE ALERTS",26)
+    visualToggle("PerformanceAlerts","Performance Alerts")
+    slider("AlertFPS","Low FPS threshold",15,120,5," FPS")
+    slider("AlertPing","High ping threshold",50,400,10," ms")
+    local alertLabel=info("Alerts: OFF",58)
+    local function checkAlert(key,condition,message)
+        local state=v45.alerts[key] or {count=0,last=-math.huge}
+        v45.alerts[key]=state
+        state.count=condition and (state.count+1) or 0
+        if state.count>=3 and os.clock()-state.last>=30 then
+            state.last=os.clock()
+            record(message)
+            if v44.notify then v44.notify(message) end
+        end
+    end
+    local function parsePing()
+        local n=tonumber(v44.lastPing:match("(%d+)%s*ms"))
+        if n and n>=0 then return n end
+        return nil
+    end
+    info("SESSION REPORT",26)
+    local reportText=textBox("Session report will appear here",true,165)
+    local function generateReport()
+        local fps="FPS: unavailable"
+        if v44.sampleMin and v44.totalTime>0 then
+            fps=string.format("FPS min/avg/max: %.0f / %.0f / %.0f",v44.sampleMin,v44.totalFrames/v44.totalTime,v44.sampleMax)
+        end
+        local ping="Ping: unavailable"
+        if v45.pingCount>0 then
+            ping=string.format("Ping min/avg/max: %.0f / %.0f / %.0f ms (%d samples)",v45.pingMin,v45.pingTotal/v45.pingCount,v45.pingMax,v45.pingCount)
+        end
+        local text=table.concat({"PRIVATE HUB V4.9 COMBINED | SESSION REPORT","Session: "..sessionDuration(),"Stats window: "..duration(os.clock()-(v45.statsReset or v44.started)),fps,ping,v44.lastMemory,"Errors: "..diagnostics.errors,"Safe Mode: "..(v45.safe and "ON" or "OFF")},"\n")
+        if settings.Language=="ES" then
+            local translations={{"SESSION REPORT","INFORME DE SESION"},{"Session:","Sesion:"},{"Stats window:","Periodo de medicion:"},{"unavailable","no disponible"},{"samples","muestras"},{"Memory:","Memoria:"},{"Errors:","Errores:"},{"Safe Mode:","Modo seguro:"},{"min/avg/max","min/media/max"}}
+            for _,pair in ipairs(translations) do text=text:gsub(pair[1],pair[2]) end
+        end
+        return text
+    end
+    button("GENERATE SESSION REPORT",function() reportText.Text=generateReport() end)
+    button("CLEAR SESSION REPORT",function() reportText.Text="" end)
+    info("Report uses local measurements since launch or the last statistics reset. No game outcomes are recorded.",65)
+
+    -- Dependency check, without executing gameplay or writing files.
+    container=pages.Settings
+    info("SYSTEM CHECK",26)
+    local systemLabel=info("Run checks for interface and preferences. No gameplay or executor validation.",100)
+    local function systemCheck()
+        local passed,total=0,0
+        local result={}
+        local function check(name,fn)
+            total=total+1
+            local ok,value=pcall(fn)
+            if ok and value==true then passed=passed+1;table.insert(result,"OK: "..name)
+            else table.insert(result,"FAIL: "..name) end
+        end
+        check("GUI",function() return gui.Parent~=nil and frame.Parent==gui end)
+        check("Pages",function() for _,name in ipairs(tabNames) do if not pages[name] or not tabButtons[name] then return false end end return true end)
+        check("Touch / resize controls",function() return grip.Parent==frame and quickBar.Parent==gui and reopen.Parent==gui end)
+        check("Visual configuration JSON",function() local decoded=decodeConfig(encodeConfig());return decoded~=nil and samePreferences(decoded,normalizedPreferences(settings)) end)
+        check("Preference whitelist",function() local sample=normalizedPreferences({Aimbot=true,Ragebot=true,Fly=true,MenuWidth=9999});return sample.Aimbot==nil and sample.Ragebot==nil and sample.Fly==nil and sample.MenuWidth==760 end)
+        check("Safe Mode state",function() if not v45.safe then return true end for name in pairs(buttons) do if settings[name] then return false end end return true end)
+        check("Crosshair objects",function() return dot.Parent==crosshair and ring.Parent==crosshair end)
+        check("Services",function() return Players~=nil and UIS~=nil and RunService~=nil and HttpService~=nil end)
+        local disk=type(readfile)=="function" and type(writefile)=="function"
+        local header=string.format("SYSTEM CHECK: %d/%d\nDisk API (optional): %s\n",passed,total,disk and "detected" or "unavailable")
+        systemLabel.Text=header..table.concat(result,"\n")
+        systemLabel.Size=UDim2.new(1,-7,0,260)
+        record(string.format("UI system check %d/%d (not a gameplay test)",passed,total),passed~=total)
+    end
+    v45.systemCheck=systemCheck
+    button("RUN SYSTEM CHECK",systemCheck)
+
+    -- Language switch. Stable preference and catalog identifiers are never translated.
+    -- UI labels and new help text are localized; free-form logs and player names remain intact.
+    info("LANGUAGE",26)
+    local languageButton=button("LANGUAGE: EN",function()
+        settings.Language=settings.Language=="EN" and "ES" or "EN"
+        refreshControls()
+    end)
+    info("CHANGELOG",26)
+    local changelog=info("V4.7 | HUD, camera, lighting, presets, ping graph, session history, fonts, tabs, backup, sounds, animations.\nV4.5 | Dashboard, Safe Mode, quick access, resize, compact mode, touch, JSON exchange, Undo/Redo, Crosshair V2, alerts, reports, System Check, EN/ES.\nV4.4 | Profiles, favorites, search, performance graph, themes.\nV4.3 | Diagnostics, independent selectors, themes and Lua syntax.\nV4.2 | Independent selectors.\nV4.1 | Ragebot.\nV4.0 | Original hub.",225)
+    table.insert(refreshers,function()
+        languageButton.Text="LANGUAGE: "..settings.Language
+        changelog.Text=settings.Language=="ES" and "V4.7 | HUD, camara, iluminacion, graficos, fuentes, pestanas, copias, sonidos y animaciones.\nV4.5 | Inicio, modo seguro, acceso rapido, tamano, modo compacto, tactil, JSON, deshacer/rehacer, mira V2, alertas, informes, revision del sistema y EN/ES.\nV4.4 | Perfiles, favoritos, busqueda, grafico y temas.\nV4.3 | Diagnostico, selectores, temas y sintaxis Lua.\nV4.2 | Selectores independientes.\nV4.1 | Ragebot.\nV4.0 | Hub original." or "V4.7 | HUD, camera, lighting, graphs, fonts, tabs, backup, sounds and animations.\nV4.5 | Dashboard, Safe Mode, quick access, resize, compact mode, touch, JSON exchange, Undo/Redo, Crosshair V2, alerts, reports, System Check, EN/ES.\nV4.4 | Profiles, favorites, search, performance graph, themes.\nV4.3 | Diagnostics, independent selectors, themes and Lua syntax.\nV4.2 | Independent selectors.\nV4.1 | Ragebot.\nV4.0 | Original hub."
+    end)
+    local es={
+        ["HUD EDITOR"]="EDITOR HUD",["PING HISTORY"]="HISTORIAL PING",["SESSION HISTORY"]="HISTORIAL SESIONES",["CONFIG BACKUP / RECOVERY"]="COPIA / RECUPERACION",["CUSTOM FONTS"]="TIPOGRAFIAS",["CUSTOM TABS"]="PESTANAS",["UI Animations"]="Animaciones UI",["Loading Screen"]="Pantalla de carga",["Auto Diagnostics"]="Diagnostico automatico",["RGB Crosshair"]="Mira RGB",["Home"]="Inicio",["Main"]="Principal",["Visuals"]="Visual",["Stats"]="Datos",["Menu"]="Menu",["Settings"]="Ajustes",["Search"]="Buscar",["Favorites"]="Favoritos",
+        ["CAMERA SETTINGS"]="AJUSTES DE CAMARA",["Custom Camera FOV"]="FOV de camara",["Camera FOV value"]="Angulo FOV",["RESET CAMERA FOV"]="RESTAURAR FOV",["DASHBOARD"]="INICIO",["SAFE MODE"]="MODO SEGURO",["OPEN FAVORITES"]="ABRIR FAVORITOS",["OPEN PERFORMANCE"]="ABRIR RENDIMIENTO",["OPEN VISUAL SETTINGS"]="AJUSTES VISUALES",["OPEN SETTINGS"]="ABRIR AJUSTES",["OPEN SEARCH"]="ABRIR BUSQUEDA",["OPEN HUB"]="ABRIR HUB",
+        ["WINDOW & ACCESSIBILITY"]="VENTANA Y ACCESIBILIDAD",["Quick Access"]="Acceso rapido",["Compact Mode"]="Modo compacto",["Menu width"]="Ancho del menu",["Menu height"]="Alto del menu",["RESET WINDOW SIZE"]="RESTAURAR TAMANO",
+        ["CUSTOM CROSSHAIR V2"]="MIRA PERSONALIZADA V2",["CROSSHAIR SHAPE"]="FORMA DE MIRA",["Crosshair thickness"]="Grosor de mira",["Crosshair gap"]="Separacion de mira",["Crosshair opacity"]="Opacidad de mira",["RESET CROSSHAIR V2"]="RESTAURAR MIRA V2",
+        ["CONFIG EXPORT / IMPORT"]="EXPORTAR / IMPORTAR CONFIG",["EXPORT VISUAL CONFIG"]="EXPORTAR CONFIG VISUAL",["IMPORT VISUAL CONFIG"]="IMPORTAR CONFIG VISUAL",["CLEAR CONFIG TEXT"]="BORRAR TEXTO CONFIG",["PREFERENCE HISTORY"]="HISTORIAL DE AJUSTES",["UNDO PREFERENCES"]="DESHACER AJUSTES",["REDO PREFERENCES"]="REHACER AJUSTES",["CLEAR PREFERENCE HISTORY"]="BORRAR HISTORIAL",["Undo"]="Deshacer",["Redo"]="Rehacer",
+        ["PERFORMANCE ALERTS"]="ALERTAS DE RENDIMIENTO",["Performance Alerts"]="Alertas de rendimiento",["Low FPS threshold"]="Umbral FPS bajos",["High ping threshold"]="Umbral ping alto",["Alerts"]="Alertas",["SESSION REPORT"]="INFORME DE SESION",["GENERATE SESSION REPORT"]="GENERAR INFORME",["CLEAR SESSION REPORT"]="BORRAR INFORME",
+        ["SYSTEM CHECK"]="REVISION DEL SISTEMA",["RUN SYSTEM CHECK"]="REVISAR SISTEMA",["LANGUAGE"]="IDIOMA",["CHANGELOG"]="HISTORIAL DE VERSIONES",
+        ["CLEAR TARGET"]="BORRAR OBJETIVO",["CLEAR RAGEBOT TARGET"]="BORRAR OBJETIVO RAGEBOT",["TARGET"]="OBJETIVO",["RAGEBOT TARGET"]="OBJETIVO RAGEBOT",["FLY SPEED"]="VELOCIDAD VUELO",
+        ["Show FOV"]="Mostrar FOV",["FOV radius"]="Radio FOV",["FOV Color"]="Color FOV",["Crosshair"]="Mira",["Crosshair size"]="Tamano mira",["Crosshair Color"]="Color mira",["RGB Border"]="Borde RGB",["Menu opacity"]="Opacidad menu",["THEME"]="TEMA",["MINIMIZE"]="MINIMIZAR",["SAVE VISUAL SETTINGS"]="GUARDAR AJUSTES VISUALES",["RESET SETTINGS"]="RESTAURAR AJUSTES",["CLOSE EVERYTHING"]="CERRAR TODO",
+        ["KEYBINDS"]="ATAJOS",["SHOW MENU"]="MOSTRAR MENU",["RAGEBOT MANUAL"]="RAGEBOT MANUAL",["RESET KEYBINDS"]="RESTAURAR ATAJOS",["TEST MODE"]="MODO PRUEBAS",["TEST MODE (STUDIO ONLY)"]="MODO PRUEBAS (STUDIO)",["RUN UI SELF-TEST"]="PROBAR INTERFAZ",
+        ["PERFORMANCE"]="RENDIMIENTO",["DIAGNOSTICS"]="DIAGNOSTICO",["REFRESH DIAGNOSTICS"]="ACTUALIZAR DIAGNOSTICO",["CLEAR LOG"]="BORRAR REGISTRO",["LOG: OLDER"]="REGISTRO: ANTERIOR",["LOG: NEWER"]="REGISTRO: SIGUIENTE",["LOG: ALL / ERRORS"]="REGISTRO: TODO / ERRORES",["ADVANCED STATS"]="ESTADISTICAS AVANZADAS",["RESET PERFORMANCE STATS"]="REINICIAR ESTADISTICAS",["Session"]="Sesion",["Memory"]="Memoria",
+        ["CUSTOM THEME / UI"]="TEMA PERSONALIZADO / UI",["UI scale"]="Escala UI",["Background HEX (#RRGGBB)"]="Fondo HEX (#RRGGBB)",["Button HEX (#RRGGBB)"]="Boton HEX (#RRGGBB)",["Accent HEX (#RRGGBB)"]="Acento HEX (#RRGGBB)",["APPLY CUSTOM THEME"]="APLICAR TEMA",["CUSTOM HUD"]="HUD PERSONALIZADO",["Performance HUD"]="HUD de rendimiento",["HUD POSITION"]="POSICION HUD",["HUD scale"]="Escala HUD",["V4.5 PREFERENCES"]="PREFERENCIAS V4.5",["Performance Mode"]="Modo rendimiento",["Notifications"]="Notificaciones",["Auto Save"]="Autoguardado",
+        ["VISUAL PROFILES (3 SLOTS)"]="PERFILES VISUALES (3)",["SAVE PROFILE"]="GUARDAR PERFIL",["LOAD PROFILE"]="CARGAR PERFIL",["DELETE PROFILE"]="BORRAR PERFIL",["PREVIOUS PAGE"]="PAGINA ANTERIOR",["NEXT PAGE"]="PAGINA SIGUIENTE",["CLEAR FAVORITES"]="BORRAR FAVORITOS",["FAVORITES | up to 20 shortcuts"]="FAVORITOS | hasta 20 accesos",["SEARCH ALL CONTROLS"]="BUSCAR CONTROLES",
+        ["Search functions..."]="Buscar funciones...",["Profile name"]="Nombre del perfil",["Paste visual configuration JSON here"]="Pega aqui el JSON de ajustes",["Session report will appear here"]="El informe aparecera aqui",
+        ["Drag the title to move; drag the lower-right handle to resize. Touch and mouse supported."]="Arrastra el titulo para mover o la esquina inferior derecha para redimensionar. Raton y pantalla tactil.",
+        ["Circle and diamond use size and thickness; gap applies to cross and T. Visual overlays are hidden in Safe Mode."]="Circulo y rombo usan tamano y grosor; la separacion afecta a cruz y T. El modo seguro oculta las miras.",
+        ["Only visual preferences and UI shortcuts are exported. No scripts or active gameplay state."]="Solo se exportan ajustes visuales y atajos. No se exportan scripts ni funciones activas.",
+        ["30 edits per direction, grouped during slider movement. History is session-only. Auto Save is not changed by Undo or Import."]="30 cambios por direccion, agrupados al arrastrar. Historial de esta sesion. Deshacer e importar respetan el autoguardado.",
+        ["Report uses local measurements since launch or the last statistics reset. No game outcomes are recorded."]="El informe usa mediciones locales desde el inicio o ultimo reinicio de estadisticas. No registra resultados de juego.",
+        ["Run checks for interface and preferences. No gameplay or executor validation."]="Comprueba la interfaz y preferencias. No valida el juego ni el ejecutor.",
+        ["JSON ready. Select and copy the text manually."]="JSON preparado. Selecciona y copia el texto manualmente.",
+        ["Visual configuration imported. Undo available."]="Configuracion visual importada. Puedes deshacer.",["Configuration unchanged"]="Configuracion sin cambios",["Nothing to undo"]="Nada que deshacer",["Nothing to redo"]="Nada que rehacer",["Preferences restored"]="Ajustes restaurados",
+        ["Pauses RGB border and refreshes graph, diagnostics and HUD less often. Does not change game graphics or combat settings."]="Pausa el borde RGB y reduce la frecuencia del grafico, diagnostico y HUD. No cambia los graficos del juego.",
+        ["Auto Save writes changed visual preferences only, after they have settled. No combat toggles or target selections are saved."]="Autoguardado conserva solo los ajustes visuales cuando se estabilizan. No guarda funciones activas ni objetivos."
+    }
+    local en={
+        ["FPS: promedio local de renderizado. Ping: estadistica de red si Roblox la facilita."]="FPS: local render average. Ping: network statistic when available from Roblox.",
+        ["Selecciona un atajo para cambiarlo. Guardar conserva los cambios."]="Select a shortcut to edit it. Save to preserve changes.",
+        ["Prueba de interfaz y configuracion en Studio. No prueba la API de RIVALS ni del executor."]="Studio interface and configuration test. Does not test RIVALS or executor APIs.",
+        ["Guarda preferencias visuales y atajos; nunca activa funciones de juego al cargar. JSON depende de la API local disponible."]="Saves visual preferences and shortcuts; never enables gameplay on load. JSON requires a local file API."
+    }
+    local function translate(value)
+        local map=settings.Language=="ES" and es or en
+        local exact=map[value]
+        if exact then return exact end
+        -- Translate only leading known labels, not arbitrary content or player names.
+        local prefix,suffix=value:match("^(.-)(%s*:%s*.*)$")
+        if prefix and map[prefix] then return map[prefix]..suffix end
+        return value
+    end
+    local localized=setmetatable({},{__mode="k"})
+    local function localizeObject(obj,property)
+        local properties=localized[obj]
+        if not properties then properties={};localized[obj]=properties end
+        local state=properties[property]
+        if not state then state={};properties[property]=state end
+        local current=obj[property]
+        if current~=state.rendered then state.raw=current end
+        if state.raw==nil then state.raw=current end
+        local rendered=translate(state.raw)
+        state.rendered=rendered
+        if current~=rendered then obj[property]=rendered end
+    end
+    local function watchObject(obj)
+        local property
+        if obj:IsA("TextBox") then property="PlaceholderText"
+        elseif obj:IsA("TextButton") or obj:IsA("TextLabel") then property="Text" end
+        if not property then return end
+        -- Player dropdown choices and arbitrary event logs must retain their literal text.
+        if obj==logLabel or obj==diagLabel or obj.Parent and obj.Parent.Name=="PlayerDropdown" then return end
+        if localized[obj] then return end
+        localizeObject(obj,property)
+        connect(obj:GetPropertyChangedSignal(property),function() localizeObject(obj,property) end)
+    end
+    v47.watchObject=watchObject
+    for _,obj in ipairs(gui:GetDescendants()) do watchObject(obj) end
+    -- Controls are built once. Runtime dropdown player names deliberately stay untouched.
+    local previousLanguage=settings.Language
+    table.insert(refreshers,function()
+        if previousLanguage~=settings.Language then
+            previousLanguage=settings.Language
+            for obj,properties in pairs(localized) do
+                if obj.Parent then for property in pairs(properties) do localizeObject(obj,property) end end
+            end
+        end
+    end)
+
+    function v45.tick()
+        v45.observe(false)
+        if frame.Visible and selectedTab=="Settings" then historyStatus() end
+        local ping=parsePing()
+        if ping then
+            v45.pingCount=v45.pingCount+1
+            v45.pingTotal=v45.pingTotal+ping
+            v45.pingMin=math.min(v45.pingMin or ping,ping)
+            v45.pingMax=math.max(v45.pingMax or ping,ping)
+        end
+        if settings.PerformanceAlerts then
+            local low=v44.lastFps~=nil and v44.lastFps<settings.AlertFPS
+            local high=ping~=nil and ping>settings.AlertPing
+            checkAlert("fps",low,string.format("Low FPS: %.0f",v44.lastFps or 0))
+            checkAlert("ping",high,string.format("High ping: %.0f ms",ping or 0))
+            if frame.Visible and selectedTab=="Stats" then
+                alertLabel.Text=string.format("Alerts: ON | FPS %s | Ping %s",low and "LOW" or "OK",ping==nil and "N/A" or (high and "HIGH" or "OK"))
+            end
+        else
+            if next(v45.alerts) then clearTable(v45.alerts) end
+            if frame.Visible and selectedTab=="Stats" then alertLabel.Text="Alerts: OFF" end
+        end
+        v45.refreshDashboard()
+    end
+    refreshQuickAccess()
+    v45.refreshDashboard()
+end
+
+
+-- V4.7: native visual tools and UI extensions.
+-- Scene controls are opt-in, Studio-only and never stored as active preferences.
+do
+    local Lighting = game:GetService("Lighting")
+    local TweenService = game:GetService("TweenService")
+    local SoundService = game:GetService("SoundService")
+    local scene = {zoom=false, lighting=false, fullbright=false, correction=false, cinema=false}
+    local savedLighting, appliedLighting = {}, {}
+    local zoomSaved, zoomApplied, correction, shot
+    local sceneRefresh = {}
+    local function connect(signal, callback)
+        table.insert(connections, signal:Connect(function(...)
+            if not active then return end
+            local ok, err=pcall(callback,...)
+            if not ok then record("V4.7 UI: "..tostring(err),true) end
+        end))
+    end
+    local function allowScene()
+        return not v45.safe and not testMode and active
+    end
+    local function sceneToggle(key,label)
+        local control=button(label,function()
+            if not scene[key] and not allowScene() then
+                record("Scene controls: turn Safe Mode and Test Mode off")
+                if v44.notify then v44.notify("Exit Safe / Test Mode first") end
+                return
+            end
+            if not scene[key] and (key == "cinema" or key == "zoom") then
+                if v48.v49.camera then v48.v49.camera.StopCamera() end
+                if v48.v49.motion then v48.v49.motion.BeginCamera() end
+                if v48.gameplay and v48.gameplay.StopCamera then v48.gameplay.StopCamera() end
+            end
+            scene[key]=not scene[key]
+            refreshControls()
+        end)
+        sceneRefresh[#sceneRefresh+1]=function()
+            control.Text=label..(scene[key] and " : ON" or " : OFF")
+            control.BackgroundColor3=scene[key] and theme().on or theme().button
+        end
+        return control
+    end
+    -- Restore only properties still matching our last write, so unrelated edits survive.
+    local function lightingProperty(key,value)
+        if value==nil then
+            if appliedLighting[key]~=nil then
+                if Lighting[key]==appliedLighting[key] then Lighting[key]=savedLighting[key] end
+                savedLighting[key],appliedLighting[key]=nil,nil
+            end
+        elseif appliedLighting[key]~=value then
+            if appliedLighting[key]==nil or Lighting[key]~=appliedLighting[key] then savedLighting[key]=Lighting[key] end
+            Lighting[key]=value
+            appliedLighting[key]=Lighting[key]
+        end
+    end
+    local function setZoomRange(minimum,maximum)
+        -- Set in a safe order even when both existing limits are lower/higher.
+        me.CameraMinZoomDistance=0.5
+        me.CameraMaxZoomDistance=maximum
+        me.CameraMinZoomDistance=minimum
+    end
+    local function restoreZoom()
+        if zoomSaved and zoomApplied then
+            if me.CameraMinZoomDistance==zoomApplied.min and me.CameraMaxZoomDistance==zoomApplied.max then
+                setZoomRange(zoomSaved.min,zoomSaved.max)
+            end
+        end
+        zoomSaved,zoomApplied=nil,nil
+    end
+    local function stopShot()
+        if not shot then return end
+        local old=shot
+        shot=nil
+        v47.sceneBusy = false
+        if old.cam and old.cam.Parent and old.cam.CameraType==Enum.CameraType.Scriptable then
+            if old.last and old.cam.CFrame==old.last then old.cam.CFrame=old.original end
+            old.cam.CameraType=old.kind
+        end
+    end
+    function v47.stopScene()
+        for k in pairs(scene) do scene[k]=false end
+        local function restore(fn,...)
+            local ok,err=pcall(fn,...)
+            if not ok then record("Scene restoration: "..tostring(err),true) end
+        end
+        restore(restoreZoom)
+        restore(stopShot)
+        for _,key in ipairs({"Brightness","ClockTime","Ambient","OutdoorAmbient","GlobalShadows"}) do restore(lightingProperty,key,nil) end
+        if correction then restore(function() correction:Destroy() end);correction=nil end
+        for _,refresh in ipairs(sceneRefresh) do refresh() end
+    end
+    function v47.applyScene()
+        if not allowScene() then
+            if scene.zoom or scene.lighting or scene.fullbright or scene.correction or scene.cinema or zoomSaved or next(appliedLighting) or correction or shot then v47.stopScene() end
+            return
+        end
+        local ok,err=pcall(function()
+            if scene.zoom then
+                local target=settings.ZoomDistance
+                if not zoomSaved then zoomSaved={min=me.CameraMinZoomDistance,max=me.CameraMaxZoomDistance} end
+                if not zoomApplied or zoomApplied.max~=target then
+                    setZoomRange(target,target)
+                    zoomApplied={min=me.CameraMinZoomDistance,max=me.CameraMaxZoomDistance}
+                end
+            else restoreZoom() end
+            lightingProperty("Brightness",scene.fullbright and 3 or (scene.lighting and settings.SceneBrightness or nil))
+            lightingProperty("ClockTime",scene.lighting and settings.SceneHour or nil)
+            lightingProperty("Ambient",scene.fullbright and Color3.fromRGB(180,180,180) or nil)
+            lightingProperty("OutdoorAmbient",scene.fullbright and Color3.fromRGB(180,180,180) or nil)
+            -- false is an explicit value, not a missing value in Lua.
+            if scene.fullbright then lightingProperty("GlobalShadows",false) else lightingProperty("GlobalShadows",nil) end
+            if scene.correction then
+                if not correction then correction=Instance.new("ColorCorrectionEffect");correction.Name="PrivateHubV47Preview";correction.Parent=Lighting end
+                correction.Brightness=settings.CCBr/100
+                correction.Contrast=settings.CCContrast/100
+                correction.Saturation=settings.CCSaturation/100
+            elseif correction then correction:Destroy();correction=nil end
+            if scene.cinema then
+                local cam=workspace.CurrentCamera
+                if shot and cam~=shot.cam then stopShot();scene.cinema=false end
+                if scene.cinema and not shot and cam then
+                    shot={cam=cam,kind=cam.CameraType,original=cam.CFrame,elapsed=0,seconds=settings.CinemaSeconds,angle=math.rad(settings.CinemaAngle)}
+                    v47.sceneBusy = true
+                    cam.CameraType=Enum.CameraType.Scriptable
+                    shot.last=cam.CFrame
+                end
+            else stopShot() end
+        end)
+        if not ok then record("Scene: "..tostring(err),true);v47.stopScene() end
+        for _,refresh in ipairs(sceneRefresh) do refresh() end
+    end
+    container=pages.Main
+    info("V4.7 CAMERA / CLIENT",26)
+    info("Scene changes are local and restored on exit. Safe Mode and Test Mode must be off.",74)
+    sceneToggle("zoom","Custom Camera Zoom")
+    slider("ZoomDistance","Camera zoom distance",1,50,1," studs")
+    sceneToggle("cinema","Cinematic Mode")
+    slider("CinemaSeconds","Pan duration",5,30,1," s")
+    slider("CinemaAngle","Pan angle",5,45,5," deg")
+    info("Cinematic Mode is a smooth camera pan from the current view, ending automatically at its original view.",62)
+    button("RESTORE CAMERA AND SCENE",function() settings.CustomCameraFOV=false;styleToggle("CustomCameraFOV");v47.stopScene();refreshControls() end)
+    connect(workspace:GetPropertyChangedSignal("CurrentCamera"),function() v47.applyScene() end)
+    container=pages.Visuals
+    info("V4.7 SCENE / CLIENT",26)
+    sceneToggle("lighting","Custom Lighting")
+    slider("SceneBrightness","Lighting brightness",0,5,1,"")
+    slider("SceneHour","Lighting hour",0,23,1," h")
+    sceneToggle("fullbright","Fullbright (local)")
+    sceneToggle("correction","Color Correction")
+    slider("CCBr","Color brightness",-100,100,5,"%")
+    slider("CCContrast","Color contrast",-100,100,5,"%")
+    slider("CCSaturation","Color saturation",-100,100,5,"%")
+    button("RESTORE SCENE",function() v47.stopScene();refreshControls() end)
+    -- Crosshair presets contain only visual parameters; no gameplay or camera state.
+    info("CROSSHAIR PRESETS / RGB",26)
+    visualToggle("RGBCrosshair","RGB Crosshair")
+    slider("RGBSpeed","RGB crosshair speed",25,200,25,"%")
+    local presetSlot=1
+    local presetButton
+    local function presetRefresh()
+        presetButton.Text="CROSSHAIR PRESET "..presetSlot..(settings["CrosshairPreset"..presetSlot]=="" and ": EMPTY" or ": SAVED")
+    end
+    presetButton=button("CROSSHAIR PRESET",function() presetSlot=presetSlot%3+1;presetRefresh() end)
+    table.insert(refreshers,presetRefresh)
+    button("SAVE CROSSHAIR PRESET",function() settings["CrosshairPreset"..presetSlot]=v47.encodePreset(normalizedPreferences(settings));refreshControls() end)
+    button("LOAD CROSSHAIR PRESET",function()
+        local p=v47.parsePreset(settings["CrosshairPreset"..presetSlot])
+        if not p then v44.notify("Crosshair preset is empty");return end
+        for k,v in pairs(p) do settings[k]=v end
+        refreshControls()
+    end)
+    button("DELETE CROSSHAIR PRESET",function() settings["CrosshairPreset"..presetSlot]="";refreshControls() end)
+    local function colorCrosshair(color)
+        for _,line in ipairs(crossLines) do line.BackgroundColor3=color end
+        local dot=crosshair:FindFirstChild("CenterDot")
+        if dot then dot.BackgroundColor3=color end
+        local outline=crosshair:FindFirstChild("Outline")
+        local st=outline and outline:FindFirstChildOfClass("UIStroke")
+        if st then st.Color=color end
+    end
+    local function restoreCrossColor() colorCrosshair(palette[settings.CrosshairColor][2]) end
+    -- Ping history: real samples, gaps when Roblox does not expose ping.
+    container=pages.Stats
+    info("PING HISTORY",26)
+    local pingCaption=info("Ping history: waiting for samples",42)
+    local pingGraph=Instance.new("Frame")
+    layoutOrder=layoutOrder+1;pingGraph.LayoutOrder=layoutOrder
+    pingGraph.Size=UDim2.new(1,-7,0,110);pingGraph.ClipsDescendants=true;pingGraph.BorderSizePixel=0
+    themePart(pingGraph,"BackgroundColor3","holder");pingGraph.ZIndex=4;pingGraph.Parent=container
+    Instance.new("UICorner",pingGraph).CornerRadius=UDim.new(0,7)
+    local pingHistory,bars={},{}
+    for i=1,48 do
+        local bar=Instance.new("Frame");bar.AnchorPoint=Vector2.new(0,1)
+        bar.Position=UDim2.new((i-1)/48,1,1,-2);bar.Size=UDim2.new(1/48,-2,0,0)
+        bar.BorderSizePixel=0;bar.Visible=false;bar.ZIndex=5
+        themePart(bar,"BackgroundColor3","accent");bar.Parent=pingGraph;bars[i]=bar
+    end
+    local function drawPing()
+        if not frame.Visible or selectedTab~="Stats" then return end
+        local max,count=50,0
+        for _,sample in ipairs(pingHistory) do if sample then max=math.max(max,sample);count=count+1 end end
+        max=math.ceil(max/50)*50
+        pingCaption.Text=string.format("PING HISTORY: %d/48 valid | 0-%d ms | %s",count,max,v44.lastPing)
+        local offset=48-#pingHistory
+        for i,b in ipairs(bars) do
+            local sample=pingHistory[i-offset];b.Visible=type(sample)=="number"
+            if b.Visible then b.Size=UDim2.new(1/48,-2,0,math.max(1,math.floor(106*clamp(sample/max,0,1)))) end
+        end
+    end
+    function v47.resetPing() clearTable(pingHistory);drawPing() end
+    -- Four independent HUD widgets. X/Y are normalized screen coordinates.
+    container=pages.Menu
+    info("HUD EDITOR",26)
+    visualToggle("HUDEditor","Independent HUD widgets")
+    info("Turn on Performance HUD and Independent HUD widgets. Drag each indicator or adjust its X/Y position here.",66)
+    local widgets={}
+    local function duration(seconds)
+        seconds=math.max(0,math.floor(seconds))
+        return string.format("%02d:%02d:%02d",math.floor(seconds/3600),math.floor(seconds/60)%60,seconds%60)
+    end
+    local hudDrag
+    for _,name in ipairs({"FPS","Ping","Memory","Session"}) do
+        local k=name
+        visualToggle("HUDShow"..k,"HUD "..k)
+        slider("HUD"..k.."X",k.." horizontal position",0,100,1,"%")
+        slider("HUD"..k.."Y",k.." vertical position",0,100,1,"%")
+        local widget=Instance.new("TextLabel")
+        widget.Name="V47HUD"..k;widget.Size=UDim2.fromOffset(148,32);widget.AnchorPoint=Vector2.new(0.5,0.5)
+        widget.TextSize=12;widget.Font=Enum.Font.GothamBold;widget.TextColor3=Color3.new(1,1,1)
+        widget.Active=true;widget.TextTruncate=Enum.TextTruncate.AtEnd;widget.ZIndex=8;widget.Visible=false
+        widget.BackgroundTransparency=0.15;themePart(widget,"BackgroundColor3","holder");widget.Parent=gui
+        Instance.new("UICorner",widget).CornerRadius=UDim.new(0,6);widgets[k]=widget
+        connect(widget.InputBegan,function(input)
+            if not frame.Visible or hudDrag then return end
+            if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
+                hudDrag={input=input,key=k,start=input.Position,originX=settings["HUD"..k.."X"],originY=settings["HUD"..k.."Y"]}
+            end
+        end)
+    end
+    local function refreshWidgets()
+        local cam=workspace.CurrentCamera
+        local screen=cam and cam.ViewportSize or gui.AbsoluteSize
+        if screen.X<=0 or screen.Y<=0 then return end
+        local base=gui:FindFirstChild("V44PerformanceHUD")
+        if base and settings.HUDEditor then base.Visible=false end
+        local scale=settings.HUDScale/100
+        local w,h=math.min(screen.X,148*scale),math.min(screen.Y,32*scale)
+        local values={FPS=v44.lastFps and string.format("FPS: %.0f",v44.lastFps) or "FPS: --",Ping=v44.lastPing,Memory=v44.lastMemory,Session="Session: "..duration(os.clock()-v44.started)}
+        for key,obj in pairs(widgets) do
+            obj.Visible=settings.HUDEnabled and settings.HUDEditor and settings["HUDShow"..key]
+            if obj.Visible then
+                obj.Size=UDim2.fromOffset(w,h)
+                local x=clamp(screen.X*settings["HUD"..key.."X"]/100,w/2,screen.X-w/2)
+                local y=clamp(screen.Y*settings["HUD"..key.."Y"]/100,h/2,screen.Y-h/2)
+                obj.Position=UDim2.fromOffset(x,y);obj.Text=values[key]
+            end
+        end
+    end
+    connect(UIS.InputChanged,function(input)
+        if not hudDrag then return end
+        local d=hudDrag
+        if not ((d.input.UserInputType==Enum.UserInputType.Touch and d.input==input) or (d.input.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseMovement)) then return end
+        local cam=workspace.CurrentCamera;if not cam then return end
+        local screen=cam.ViewportSize;if screen.X<=0 or screen.Y<=0 then return end
+        local delta=input.Position-d.start
+        settings["HUD"..d.key.."X"]=clamp(math.floor(d.originX+100*delta.X/screen.X+0.5),0,100)
+        settings["HUD"..d.key.."Y"]=clamp(math.floor(d.originY+100*delta.Y/screen.Y+0.5),0,100)
+        refreshWidgets()
+    end)
+    connect(UIS.InputEnded,function(input)
+        if hudDrag and (input==hudDrag.input or (hudDrag.input.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseButton1)) then hudDrag=nil;refreshControls() end
+    end)
+    connect(UIS.WindowFocusReleased,function() if hudDrag then hudDrag=nil;refreshControls() end end)
+    button("RESET HUD WIDGETS",function()
+        for _,k in ipairs({"FPS","Ping","Memory","Session"}) do
+            for _,suffix in ipairs({"X","Y"}) do local key="HUD"..k..suffix;settings[key]=defaults[key] end
+            settings["HUDShow"..k]=true
+        end
+        refreshControls()
+    end)
+    local previousHUD=v44.refreshHUD
+    function v44.refreshHUD() previousHUD();refreshWidgets() end
+    -- Font styles preserve each original font and baseline size.
+    info("CUSTOM FONTS",26)
+    local fonts={"Original","Gotham","Arial","SourceSans"}
+    local fontButton
+    fontButton=button("CUSTOM FONT",function() settings.FontStyle=settings.FontStyle%#fonts+1;refreshControls() end)
+    slider("FontScale","Font size",80,130,5,"%")
+    local fontBase=setmetatable({},{__mode="k"})
+    local previousFont,previousSize
+    local function refreshFont()
+        fontButton.Text="CUSTOM FONT: "..fonts[settings.FontStyle]
+        if previousFont==settings.FontStyle and previousSize==settings.FontScale then return end
+        previousFont,previousSize=settings.FontStyle,settings.FontScale
+        for _,obj in ipairs(gui:GetDescendants()) do
+            if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+                if not fontBase[obj] then fontBase[obj]={font=obj.Font,size=obj.TextSize} end
+                local base=fontBase[obj]
+                local bold=base.font==Enum.Font.GothamBold or base.font==Enum.Font.SourceSansBold or base.font==Enum.Font.ArialBold
+                local font=base.font
+                if settings.FontStyle==2 then font=bold and Enum.Font.GothamBold or Enum.Font.Gotham
+                elseif settings.FontStyle==3 then font=bold and Enum.Font.ArialBold or Enum.Font.Arial
+                elseif settings.FontStyle==4 then font=bold and Enum.Font.SourceSansBold or Enum.Font.SourceSans end
+                obj.Font=font;obj.TextSize=math.max(8,math.floor(base.size*settings.FontScale/100+0.5))
+            end
+        end
+    end
+    table.insert(refreshers,refreshFont)
+    info("CUSTOM TABS",26)
+    local tabPick=1
+    local tabOrderButton,tabOrderLabel
+    local function orderedTabs()
+        local list={};for key in v47.normalizeOrder(settings.TabOrder):gmatch("[^,]+") do list[#list+1]=key end;return list
+    end
+    local function refreshTabs()
+        local list=orderedTabs()
+        for i,name in ipairs(list) do tabButtons[name].LayoutOrder=i end
+        tabOrderButton.Text="SELECT TAB: "..list[tabPick]
+        tabOrderLabel.Text=table.concat(list," > ")
+    end
+    tabOrderButton=button("SELECT TAB",function() tabPick=tabPick%#tabNames+1;refreshTabs() end)
+    local function moveTab(delta)
+        local list=orderedTabs();local nextIndex=clamp(tabPick+delta,1,#list)
+        list[tabPick],list[nextIndex]=list[nextIndex],list[tabPick];tabPick=nextIndex
+        settings.TabOrder=table.concat(list,",");refreshControls()
+    end
+    button("MOVE TAB LEFT",function() moveTab(-1) end)
+    button("MOVE TAB RIGHT",function() moveTab(1) end)
+    button("RESET TAB ORDER",function() settings.TabOrder=defaults.TabOrder;tabPick=1;refreshControls() end)
+    tabOrderLabel=info("",56);table.insert(refreshers,refreshTabs)
+    -- Interface frequency limits RGB decoration only, never actual game FPS.
+    info("UI PERFORMANCE / ANIMATION",26)
+    slider("InterfaceHz","UI decoration FPS limit",5,60,5," Hz")
+    visualToggle("UIAnimations","UI Animations")
+    slider("AnimationSpeed","Animation speed",25,200,25,"%")
+    visualToggle("LoadingScreen","Loading Screen")
+    info("Loading Screen applies on next launch. UI FPS limit throttles RGB effects, not Roblox's rendering.",65)
+    -- Notification history and optional user-provided Roblox audio asset.
+    container=pages.Settings
+    info("NOTIFICATION CENTER",26)
+    local noticeLog={}
+    local noticeLabel=info("No notifications yet",180)
+    local function refreshNotices()
+        local out={}
+        for i=#noticeLog,math.max(1,#noticeLog-7),-1 do out[#out+1]=noticeLog[i] end
+        noticeLabel.Text=#out>0 and table.concat(out,"\n") or "No notifications yet"
+    end
+    button("CLEAR NOTIFICATIONS",function() clearTable(noticeLog);refreshNotices() end)
+    info("CUSTOM SOUNDS",26)
+    visualToggle("InterfaceSound","Interface sounds")
+    slider("SoundVolume","Interface sound volume",0,100,5,"%")
+    local soundInput=Instance.new("TextBox");layoutOrder=layoutOrder+1;soundInput.LayoutOrder=layoutOrder
+    soundInput.Size=UDim2.new(1,-7,0,36);soundInput.PlaceholderText="Approved Roblox audio asset ID (digits)"
+    soundInput.Text=settings.SoundAsset;soundInput.ClearTextOnFocus=false;soundInput.TextSize=12;soundInput.Font=Enum.Font.Gotham
+    soundInput.TextColor3=Color3.new(1,1,1);soundInput.ZIndex=4;themePart(soundInput,"BackgroundColor3","holder");soundInput.Parent=container
+    Instance.new("UICorner",soundInput).CornerRadius=UDim.new(0,7)
+    local sound=Instance.new("Sound");v47.notificationSound=sound;sound.Name="PrivateHubV49Notification";sound.Parent=SoundService
+    local function playSound(force)
+        if not (force or settings.InterfaceSound) or settings.SoundAsset=="" then return end
+        sound.SoundId="rbxassetid://"..settings.SoundAsset;sound.Volume=settings.SoundVolume/100
+        sound:Stop();sound:Play()
+    end
+    button("APPLY SOUND ID",function()
+        local text=soundInput.Text:match("^%s*(%d*)%s*$")
+        if not text or #text>18 then v44.notify("Invalid audio asset ID");return end
+        settings.SoundAsset=text;refreshControls();v44.notify("Audio asset updated")
+    end)
+    button("PREVIEW SOUND",function() playSound(true) end)
+    info("Use an audio asset that your own experience is permitted to play. Roblox controls asset availability.",60)
+    table.insert(refreshers,function() if not soundInput:IsFocused() then soundInput.Text=settings.SoundAsset end end)
+    local oldNotify=v44.notify
+    local toastTween
+    function v44.notify(text)
+        if not active or not settings.Notifications then return end
+        oldNotify(text)
+        local stamp=os.date("%H:%M:%S")
+        noticeLog[#noticeLog+1]=stamp.." | "..tostring(text):gsub("[%c]"," "):sub(1,120)
+        if #noticeLog>50 then table.remove(noticeLog,1) end
+        refreshNotices()
+        local toast=gui:FindFirstChild("V44Notification")
+        if toastTween then toastTween:Cancel();toastTween=nil end
+        if toast then
+            toast.BackgroundTransparency=0;toast.TextTransparency=0
+            if settings.UIAnimations and not settings.PerformanceMode then
+                toast.BackgroundTransparency=1;toast.TextTransparency=1
+                toastTween=TweenService:Create(toast,TweenInfo.new(0.18*100/settings.AnimationSpeed),{BackgroundTransparency=0,TextTransparency=0})
+                toastTween:Play()
+            end
+        end
+        local ok,err=pcall(playSound,false);if not ok then record("Audio: "..tostring(err),true) end
+    end
+    -- Bounded session history for the same running Roblox environment.
+    container=pages.Stats
+    info("SESSION HISTORY",26)
+    local sessions={}
+    if type(_G.PrivateHubV49ClientSessions or _G.PrivateHubV48ClientSessions or _G.PrivateHubV47CombinedSessions or _G.PrivateHubV47VisualSessions)=="table" then
+        local source=_G.PrivateHubV49ClientSessions or _G.PrivateHubV48ClientSessions or _G.PrivateHubV47CombinedSessions or _G.PrivateHubV47VisualSessions
+        for i=math.max(1,#source-19),#source do
+            if type(source[i])=="string" then sessions[#sessions+1]=source[i]:sub(1,240) end
+        end
+    end
+    local sessionPage=1
+    local historyLabel=info("",180)
+    local function sessionHistory()
+        local out={}
+        local first=#sessions-(sessionPage-1)*4
+        for i=first,math.max(1,first-3),-1 do if sessions[i] then out[#out+1]=sessions[i] end end
+        historyLabel.Text=#out>0 and ("Past sessions | page "..sessionPage.."\n"..table.concat(out,"\n")) or "No completed sessions in this runtime. Close the Hub normally to record one."
+    end
+    button("OLDER SESSIONS",function() sessionPage=math.min(math.max(1,math.ceil(#sessions/4)),sessionPage+1);sessionHistory() end)
+    button("NEWER SESSIONS",function() sessionPage=math.max(1,sessionPage-1);sessionHistory() end)
+    button("CLEAR SESSION HISTORY",function() clearTable(sessions);_G.PrivateHubV49ClientSessions={};sessionPage=1;sessionHistory() end)
+    sessionHistory()
+    -- Config backup is data-only and session-local. Existing JSON export enables manual external copies.
+    container=pages.Settings
+    info("CONFIG BACKUP / RECOVERY",26)
+    local backupStatus=info("Session backup only. Export visual JSON and keep it outside Roblox for later sessions.",66)
+    button("CREATE CONFIG BACKUP",function()
+        _G.PrivateHubV49ClientBackup=normalizedPreferences(settings)
+        backupStatus.Text="Backup stored in this runtime"
+    end)
+    local function recover(source)
+        if type(source)~="table" then backupStatus.Text="No valid snapshot in this runtime";return end
+        if v45.observe then v45.observe(true) end
+        local auto=settings.AutoSave
+        applyPreferences(source);settings.AutoSave=auto;applyTheme()
+        if v45.observe then v45.observe(true) end
+        backupStatus.Text="Validated preferences restored. Undo available."
+    end
+    button("RECOVER CONFIG BACKUP",function() recover(_G.PrivateHubV49ClientBackup) end)
+    button("RECOVER PREVIOUS SAVE",function() recover(_G.PrivateHubV49ClientPrevious) end)
+    button("DELETE CONFIG BACKUP",function() _G.PrivateHubV49ClientBackup=nil;backupStatus.Text="Manual backup deleted" end)
+    visualToggle("AutoDiagnostics","Auto Diagnostics")
+    info("Runs the built-in interface and configuration checks at launch. It does not test external games or executors.",65)
+    -- All changes participate in the existing preference normalization and UI refresh.
+    table.insert(refreshers,function()
+        for _,refresh in ipairs(sceneRefresh) do refresh() end
+        if not settings.RGBCrosshair or settings.PerformanceMode or not settings.UIAnimations then restoreCrossColor() end
+    end)
+    local rainbowHue,animationElapsed=0,0
+    local wasRainbow=false
+    local loadingElapsed=0
+    local loadingTween
+    function v47.animate(dt)
+        if shot then
+            if not allowScene() or workspace.CurrentCamera~=shot.cam or shot.cam.CameraType~=Enum.CameraType.Scriptable then
+                scene.cinema=false;stopShot()
+                for _,refresh in ipairs(sceneRefresh) do refresh() end
+            else
+                shot.elapsed=shot.elapsed+dt
+                local t=clamp(shot.elapsed/shot.seconds,0,1)
+                local angle=math.sin(t*math.pi)*shot.angle
+                shot.cam.CFrame=shot.original*CFrame.Angles(0,angle,0);shot.last=shot.cam.CFrame
+                if t>=1 then scene.cinema=false;stopShot();for _,refresh in ipairs(sceneRefresh) do refresh() end end
+            end
+        end
+        local rainbow=settings.RGBCrosshair and crosshair.Visible and not settings.PerformanceMode and settings.UIAnimations
+        if rainbow then
+            rainbowHue=(rainbowHue+dt*settings.RGBSpeed/500)%1
+            animationElapsed=animationElapsed+dt
+            if animationElapsed>=1/settings.InterfaceHz then animationElapsed=0;colorCrosshair(Color3.fromHSV(rainbowHue,0.85,1)) end
+        elseif wasRainbow then restoreCrossColor() end
+        wasRainbow=rainbow
+        if v47.loading and v47.ready then
+            loadingElapsed=loadingElapsed+dt
+            if not settings.UIAnimations or settings.PerformanceMode then v47.loading:Destroy();v47.loading=nil
+            elseif not loadingTween then
+                v47.loading.Text="PRIVATE HUB V4.9\nReady"
+                loadingTween=TweenService:Create(v47.loading,TweenInfo.new(0.45*100/settings.AnimationSpeed),{BackgroundTransparency=1,TextTransparency=1})
+                loadingTween:Play()
+            elseif loadingElapsed>=0.45*100/settings.AnimationSpeed+0.1 then v47.loading:Destroy();v47.loading=nil end
+        end
+    end
+    function v47.sample()
+        local value=tonumber(v44.lastPing:match("(%d+)%s*ms"))
+        pingHistory[#pingHistory+1]=(value and value>=0) and value or false
+        if #pingHistory>48 then table.remove(pingHistory,1) end
+        drawPing()
+    end
+    function v47.startup()
+        if settings.AutoDiagnostics and v45.systemCheck then
+            local ok,err=pcall(v45.systemCheck)
+            if not ok then record("Startup check: "..tostring(err),true) end
+        end
+        v47.ready=true
+    end
+    function v47.finish()
+        v47.stopScene()
+        if toastTween then toastTween:Cancel() end
+        if loadingTween then loadingTween:Cancel() end
+        sound:Destroy();v47.notificationSound=nil
+        local avg=v44.totalTime>0 and string.format("%.0f FPS avg",v44.totalFrames/v44.totalTime) or "FPS n/a"
+        local ping=v45.pingCount>0 and string.format("%.0f ms avg",v45.pingTotal/v45.pingCount) or "Ping n/a"
+        sessions[#sessions+1]=string.format("%s | %s | %s | %s | %d errors",os.date("%Y-%m-%d %H:%M"),duration(os.clock()-v44.started),avg,ping,diagnostics.errors)
+        if #sessions>20 then table.remove(sessions,1) end
+        _G.PrivateHubV49ClientSessions=copyTable(sessions)
+    end
+    -- Register new labels with the existing bilingual label watcher.
+    if v47.watchObject then for _,obj in ipairs(gui:GetDescendants()) do v47.watchObject(obj) end end
+end
+
+
+-- Extensions use the existing interface and lifecycle; no remote loader.
+v48.menuOpen = function() return frame.Visible end
+v48.context = {
+    Players = Players, RunService = RunService, UIS = UIS, Player = me,
+    Settings = settings, Gui = gui, Clamp = clamp, CopyTable = copyTable,
+    Active = function() return active end,
+    Enabled = function() return active and not v45.safe and not testMode end,
+    Track = function(conn) table.insert(connections, conn); return conn end,
+    Record = record,
+    Notify = function(message) if v44.notify then v44.notify(message) else record(message) end end,
+    Button = button, Info = info, Dropdown = createDropdown, Slider = slider,
+    SetPage = function(name) assert(pages[name], "Unknown page"); container = pages[name] end,
+    GetTarget = getTarget,
+    MenuOpen = function() return frame.Visible end,
+    CameraBusy = v48.automationBusy,
+    SetCameraBusy = function(value) v48.cameraBusy = value == true; if value then v48.releaseInput() end end,
+    StopFly = function() settings.Fly = false; styleToggle("Fly"); if stopFly then stopFly() end end,
+    StopScene = function() if v47.stopScene then v47.stopScene() end end,
+    SetSetting = function(key, value) settings[key] = value; styleToggle(key) end,
+    Click = v48.click,
+    Refresh = refreshControls,
+    AddRefresher = function(fn) table.insert(refreshers, fn) end,
+    Theme = theme,
+    InputAllowed = v48.canInput
+}
+
+-- BEGIN extras_extension.lua
+v48.extras = (
+-- V4.8 client extras. Standard Lua syntax; Roblox client APIs are required.
+-- No Drawing dependency, remote discovery, weapon-module patches, or fake unlocks.
+function(ctx)
+    local api = {}
+    local Players, RunService, UIS = ctx.Players, ctx.RunService, ctx.UIS
+    local me, settings, gui = ctx.Player, ctx.Settings, ctx.Gui
+    local clamp = ctx.Clamp
+    local alive = true
+    local connections, visuals, partChoices, chanceChoices = {}, {}, {}, {}
+    local buttons, errorTimes = {}, {}
+    local espElapsed, uiElapsed, triggerElapsed = 0, 0, 0
+    local wasEnabled = false
+    local windowFocused = true
+    local random = Random.new()
+
+    local defaults = {
+        TeamCheck = false, WallCheck = false, HitPart = "Head", HitChance = 100,
+        AimSmoothness = 45, AimV2Smoothness = 65, Triggerbot = false,
+        TriggerInterval = 150, ESPBox = true, ESPNames = true,
+        ESPHealthBar = true, ESPHealthText = false, ESPDistance = true,
+        ESPLookDirection = false, ESPSkeleton = false, ESPShowTeammates = false,
+        ESPMaxDistance = 1500, ESPTextSize = 13, ESPVisibleColor = 3,
+        ESPHiddenColor = 2, ESPTeammateColor = 4, ESPHighlight = true
+    }
+    for key, value in pairs(defaults) do
+        if settings[key] == nil then settings[key] = value end
+    end
+
+    local colors = {
+        {"White", Color3.fromRGB(245, 245, 255)},
+        {"Red", Color3.fromRGB(255, 75, 100)},
+        {"Green", Color3.fromRGB(85, 235, 135)},
+        {"Blue", Color3.fromRGB(85, 165, 255)},
+        {"Purple", Color3.fromRGB(185, 110, 255)},
+        {"Yellow", Color3.fromRGB(255, 220, 90)}
+    }
+
+    local function track(connection)
+        connections[#connections + 1] = connection
+        ctx.Track(connection)
+        return connection
+    end
+
+    local function enabled()
+        return alive and ctx.Enabled()
+    end
+
+    local function isBusy()
+        return ctx.CameraBusy and ctx.CameraBusy() or false
+    end
+
+    local function notify(message)
+        ctx.Record(message)
+        if ctx.Notify then ctx.Notify(message) end
+    end
+
+    local function limitedError(key, message)
+        local now = os.clock()
+        if not errorTimes[key] or now - errorTimes[key] > 5 then
+            errorTimes[key] = now
+            ctx.Record(message, true)
+        end
+    end
+
+    local function characterParts(player)
+        if not player or player == me or player.Parent ~= Players then return nil end
+        local character = player.Character
+        if not character or not character.Parent then return nil end
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+        if not humanoid or humanoid.Health <= 0 then return nil end
+        local root = character:FindFirstChild("HumanoidRootPart")
+            or character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso")
+        if not root or not root:IsA("BasePart") then return nil end
+        return character, humanoid, root
+    end
+
+    local function sameTeam(player)
+        -- Neutral players with no team are not automatically teammates.
+        return me.Team ~= nil and player.Team ~= nil and not me.Neutral
+            and not player.Neutral and me.Team == player.Team
+    end
+
+    local function bodyPart(character)
+        local part = character:FindFirstChild("UpperTorso")
+            or character:FindFirstChild("Torso")
+            or character:FindFirstChild("HumanoidRootPart")
+        return part and part:IsA("BasePart") and part or nil
+    end
+
+    function api.AimPart(player)
+        local character = characterParts(player)
+        if not character then return nil end
+        local head = character:FindFirstChild("Head")
+        if head and not head:IsA("BasePart") then head = nil end
+        local body = bodyPart(character)
+        if settings.HitPart == "Body" then return body or head end
+        if settings.HitPart ~= "Random" then return head or body end
+        local cached = partChoices[player]
+        local now = os.clock()
+        if cached and cached.character == character and cached.untilTime > now
+            and cached.part and cached.part.Parent then
+            return cached.part
+        end
+        local part = random:NextNumber() < 0.5 and (head or body) or (body or head)
+        partChoices[player] = {character = character, part = part, untilTime = now + 0.25}
+        return part
+    end
+
+    local function visibleToCamera(character, part)
+        local camera = workspace.CurrentCamera
+        if not camera or not part or not part.Parent then return false end
+        local direction = part.Position - camera.CFrame.Position
+        if direction.Magnitude < 0.05 then return true end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local exclude = {camera}
+        if me.Character then exclude[#exclude + 1] = me.Character end
+        params.FilterDescendantsInstances = exclude
+        params.IgnoreWater = true
+        local result = workspace:Raycast(camera.CFrame.Position, direction, params)
+        return result == nil or result.Instance:IsDescendantOf(character)
+    end
+
+    function api.AllowsTarget(player, part)
+        local character = characterParts(player)
+        if not character then return false end
+        if settings.TeamCheck and sameTeam(player) then return false end
+        part = part or api.AimPart(player)
+        if not part or not part:IsDescendantOf(character) then return false end
+        if settings.WallCheck and not visibleToCamera(character, part) then return false end
+        return true
+    end
+
+    function api.AimAllowed(player)
+        if not enabled() or isBusy() or not characterParts(player) then return false end
+        local chance = clamp(tonumber(settings.HitChance) or 100, 0, 100)
+        if chance <= 0 then return false end
+        if chance >= 100 then return true end
+        local now = os.clock()
+        local cached = chanceChoices[player]
+        if not cached or cached.untilTime <= now then
+            cached = {allowed = random:NextNumber(0, 100) < chance, untilTime = now + 0.25}
+            chanceChoices[player] = cached
+        end
+        return cached.allowed
+    end
+
+    function api.Smoothness(v2)
+        local value = v2 and settings.AimV2Smoothness or settings.AimSmoothness
+        return clamp((tonumber(value) or (v2 and 65 or 45)) / 100, 0.01, 1)
+    end
+
+    -- This container only holds client graphics; it does not change player models.
+    local overlay = Instance.new("Frame")
+    overlay.Name = "PH48_ESPOverlay"
+    overlay.Size = UDim2.fromScale(1, 1)
+    overlay.BackgroundTransparency = 1
+    overlay.BorderSizePixel = 0
+    overlay.Active = false
+    overlay.ZIndex = 1
+    overlay.Parent = gui
+
+    local r15Edges = {
+        {"Head", "UpperTorso"}, {"UpperTorso", "LowerTorso"},
+        {"UpperTorso", "LeftUpperArm"}, {"LeftUpperArm", "LeftLowerArm"},
+        {"LeftLowerArm", "LeftHand"}, {"UpperTorso", "RightUpperArm"},
+        {"RightUpperArm", "RightLowerArm"}, {"RightLowerArm", "RightHand"},
+        {"LowerTorso", "LeftUpperLeg"}, {"LeftUpperLeg", "LeftLowerLeg"},
+        {"LeftLowerLeg", "LeftFoot"}, {"LowerTorso", "RightUpperLeg"},
+        {"RightUpperLeg", "RightLowerLeg"}, {"RightLowerLeg", "RightFoot"}
+    }
+    local r6Edges = {
+        {"Head", "Torso"}, {"Torso", "Left Arm"}, {"Torso", "Right Arm"},
+        {"Torso", "Left Leg"}, {"Torso", "Right Leg"}
+    }
+
+    local function makeLine(parent, name)
+        local line = Instance.new("Frame")
+        line.Name = name
+        line.BackgroundColor3 = Color3.new(1, 1, 1)
+        line.BorderSizePixel = 0
+        line.AnchorPoint = Vector2.new(0.5, 0.5)
+        line.Active = false
+        line.ZIndex = 2
+        line.Visible = false
+        line.Parent = parent
+        return line
+    end
+
+    local function makeLabel(parent, name)
+        local label = Instance.new("TextLabel")
+        label.Name = name
+        label.BackgroundTransparency = 1
+        label.BorderSizePixel = 0
+        label.Font = Enum.Font.Gotham
+        label.TextSize = settings.ESPTextSize
+        label.TextColor3 = Color3.new(1, 1, 1)
+        label.TextStrokeTransparency = 0.25
+        label.TextWrapped = false
+        label.Active = false
+        label.ZIndex = 2
+        label.Visible = false
+        label.Parent = parent
+        return label
+    end
+
+    local function newVisual(player)
+        local holder = Instance.new("Frame")
+        holder.Name = "ESP_" .. tostring(player.UserId)
+        holder.BackgroundTransparency = 1
+        holder.Size = UDim2.fromScale(1, 1)
+        holder.Active = false
+        holder.Visible = false
+        holder.Parent = overlay
+        local visual = {holder = holder, lines = {}, edges = nil, character = nil}
+        visual.box = Instance.new("Frame")
+        visual.box.Name = "Box"
+        visual.box.BackgroundTransparency = 1
+        visual.box.BorderSizePixel = 0
+        visual.box.Active = false
+        visual.box.Parent = holder
+        visual.stroke = Instance.new("UIStroke")
+        visual.stroke.Thickness = 1.5
+        visual.stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        visual.stroke.Parent = visual.box
+        visual.name = makeLabel(holder, "Name")
+        visual.health = makeLabel(holder, "HealthText")
+        visual.distance = makeLabel(holder, "Distance")
+        visual.barBack = Instance.new("Frame")
+        visual.barBack.Name = "HealthBackground"
+        visual.barBack.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+        visual.barBack.BorderSizePixel = 0
+        visual.barBack.ZIndex = 2
+        visual.barBack.Active = false
+        visual.barBack.Parent = holder
+        visual.bar = Instance.new("Frame")
+        visual.bar.Name = "Health"
+        visual.bar.AnchorPoint = Vector2.new(0, 1)
+        visual.bar.Position = UDim2.new(0, 1, 1, -1)
+        visual.bar.BorderSizePixel = 0
+        visual.bar.ZIndex = 3
+        visual.bar.Active = false
+        visual.bar.Parent = visual.barBack
+        visual.look = makeLine(holder, "LookDirection")
+        for i = 1, #r15Edges do visual.lines[i] = makeLine(holder, "Bone" .. i) end
+        visuals[player] = visual
+        return visual
+    end
+
+    local function clearVisual(player)
+        local visual = visuals[player]
+        if not visual then return end
+        if visual.highlight then visual.highlight:Destroy() end
+        visual.holder:Destroy()
+        visuals[player] = nil
+    end
+
+    function api.ClearESP()
+        for player in pairs(visuals) do clearVisual(player) end
+        espElapsed = 0
+    end
+
+    local function hideVisual(visual, includeHighlight)
+        if not visual then return end
+        visual.holder.Visible = false
+        if includeHighlight and visual.highlight then visual.highlight.Enabled = false end
+    end
+
+    local function drawLine(line, first, second, color, camera)
+        local a, aVisible = camera:WorldToViewportPoint(first)
+        local b, bVisible = camera:WorldToViewportPoint(second)
+        if a.Z <= 0 or b.Z <= 0 or (not aVisible and not bVisible) then
+            line.Visible = false
+            return
+        end
+        local dx, dy = b.X - a.X, b.Y - a.Y
+        local length = math.sqrt(dx * dx + dy * dy)
+        if length < 0.5 or length > camera.ViewportSize.Magnitude * 2 then
+            line.Visible = false
+            return
+        end
+        line.Position = UDim2.fromOffset((a.X + b.X) / 2, (a.Y + b.Y) / 2)
+        line.Size = UDim2.fromOffset(length, 1.5)
+        line.Rotation = math.deg(math.atan2(dy, dx))
+        line.BackgroundColor3 = color
+        line.Visible = true
+    end
+
+    local function bounds(character, camera)
+        local cf, size = character:GetBoundingBox()
+        local half = size / 2
+        local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+        for x = -1, 1, 2 do
+            for y = -1, 1, 2 do
+                for z = -1, 1, 2 do
+                    local point = cf:PointToWorldSpace(Vector3.new(half.X * x, half.Y * y, half.Z * z))
+                    local screen = camera:WorldToViewportPoint(point)
+                    if screen.Z <= 0.05 then return nil end
+                    minX, minY = math.min(minX, screen.X), math.min(minY, screen.Y)
+                    maxX, maxY = math.max(maxX, screen.X), math.max(maxY, screen.Y)
+                end
+            end
+        end
+        local viewport = camera.ViewportSize
+        if maxX < 0 or maxY < 0 or minX > viewport.X or minY > viewport.Y then return nil end
+        if maxX - minX > viewport.X * 3 or maxY - minY > viewport.Y * 3 then return nil end
+        return minX, minY, maxX - minX, maxY - minY
+    end
+
+    local function selectedColor(key)
+        local index = clamp(math.floor(tonumber(settings[key]) or 1), 1, #colors)
+        return colors[index][2]
+    end
+
+    local function updatePlayer(player, camera, viewerPosition)
+        local character, humanoid, root = characterParts(player)
+        local visual = visuals[player]
+        if not character then hideVisual(visual, true); return end
+        local teammate = sameTeam(player)
+        if teammate and not settings.ESPShowTeammates then hideVisual(visual, true); return end
+        local distance = (root.Position - viewerPosition).Magnitude
+        if distance > (tonumber(settings.ESPMaxDistance) or 1500) then hideVisual(visual, true); return end
+        local head = character:FindFirstChild("Head")
+        if head and not head:IsA("BasePart") then head = nil end
+        local visible = visibleToCamera(character, head or root)
+        local color = selectedColor(teammate and "ESPTeammateColor" or (visible and "ESPVisibleColor" or "ESPHiddenColor"))
+        visual = visual or newVisual(player)
+        if visual.character ~= character then
+            if visual.highlight then visual.highlight:Destroy(); visual.highlight = nil end
+            visual.character = character
+            visual.edges = character:FindFirstChild("UpperTorso") and r15Edges or r6Edges
+        end
+        if settings.ESPHighlight then
+            if not visual.highlight then
+                local highlight = Instance.new("Highlight")
+                highlight.Name = "PH48_ClientHighlight"
+                highlight.Adornee = character
+                highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                highlight.FillTransparency = 0.75
+                highlight.OutlineTransparency = 0
+                highlight.Parent = character
+                visual.highlight = highlight
+            end
+            visual.highlight.FillColor = color
+            visual.highlight.OutlineColor = color
+            visual.highlight.Enabled = true
+        elseif visual.highlight then
+            visual.highlight:Destroy()
+            visual.highlight = nil
+        end
+        local x, y, width, height = bounds(character, camera)
+        if not x or width <= 0 or height <= 0 then hideVisual(visual, false); return end
+        visual.holder.Visible = true
+        visual.box.Visible = settings.ESPBox
+        visual.box.Position = UDim2.fromOffset(x, y)
+        visual.box.Size = UDim2.fromOffset(width, height)
+        visual.stroke.Color = color
+        local textSize = clamp(tonumber(settings.ESPTextSize) or 13, 9, 24)
+        local labelHeight = textSize + 6
+        local labelWidth = math.max(width + 80, 160)
+        visual.name.Text = player.DisplayName .. " (@" .. player.Name .. ")"
+        visual.name.Position = UDim2.fromOffset(x + width / 2 - labelWidth / 2, y - labelHeight)
+        visual.name.Size = UDim2.fromOffset(labelWidth, labelHeight)
+        visual.name.Visible = settings.ESPNames
+        local health, maxHealth = humanoid.Health, humanoid.MaxHealth
+        local finite = health == health and maxHealth == maxHealth and health < math.huge and maxHealth < math.huge
+        local fraction = finite and maxHealth > 0 and clamp(health / maxHealth, 0, 1) or 1
+        visual.health.Text = finite and string.format("%.0f / %.0f HP", health, maxHealth) or "HP: --"
+        visual.health.Position = UDim2.fromOffset(x + width + 5, y)
+        visual.health.Size = UDim2.fromOffset(115, labelHeight)
+        visual.health.TextXAlignment = Enum.TextXAlignment.Left
+        visual.health.Visible = settings.ESPHealthText
+        visual.distance.Text = string.format("%.0f studs", distance)
+        visual.distance.Position = UDim2.fromOffset(x + width / 2 - 60, y + height + 2)
+        visual.distance.Size = UDim2.fromOffset(120, labelHeight)
+        visual.distance.Visible = settings.ESPDistance
+        visual.barBack.Position = UDim2.fromOffset(x - 7, y)
+        visual.barBack.Size = UDim2.fromOffset(4, height)
+        visual.barBack.Visible = settings.ESPHealthBar
+        visual.bar.Size = UDim2.new(1, -2, fraction, -2 * fraction)
+        visual.bar.BackgroundColor3 = Color3.new(1 - fraction, fraction, 0.15)
+        for _, label in ipairs({visual.name, visual.health, visual.distance}) do
+            label.TextSize = textSize
+            label.TextColor3 = color
+        end
+        if settings.ESPLookDirection and head then
+            drawLine(visual.look, head.Position, head.Position + head.CFrame.LookVector * 5, color, camera)
+        else visual.look.Visible = false end
+        for i, line in ipairs(visual.lines) do
+            local edge = visual.edges[i]
+            local a = edge and character:FindFirstChild(edge[1])
+            local b = edge and character:FindFirstChild(edge[2])
+            if settings.ESPSkeleton and a and b and a:IsA("BasePart") and b:IsA("BasePart") then
+                drawLine(line, a.Position, b.Position, color, camera)
+            else line.Visible = false end
+        end
+    end
+
+    function api.UpdateESP(dt)
+        if not enabled() or not settings.ESP then
+            if next(visuals) then api.ClearESP() end
+            return
+        end
+        espElapsed = espElapsed + (tonumber(dt) or 0.05)
+        if espElapsed < (settings.PerformanceMode and 0.1 or 0.05) then return end
+        espElapsed = 0
+        local camera = workspace.CurrentCamera
+        if not camera then
+            for _, visual in pairs(visuals) do hideVisual(visual, true) end
+            return
+        end
+        local localRoot = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+        local viewerPosition = localRoot and localRoot.Position or camera.CFrame.Position
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= me then
+                local ok, err = pcall(updatePlayer, player, camera, viewerPosition)
+                if not ok then
+                    hideVisual(visuals[player], true)
+                    limitedError(player, "ESP " .. player.Name .. ": " .. tostring(err))
+                end
+            end
+        end
+    end
+
+    local function pointerOverHub()
+        if ctx.IsPointerOverHub then return ctx.IsPointerOverHub() end
+        local playerGui = me:FindFirstChildOfClass("PlayerGui")
+        if not playerGui then return false end
+        local mouse = UIS:GetMouseLocation()
+        local ok, objects = pcall(playerGui.GetGuiObjectsAtPosition, playerGui, mouse.X, mouse.Y)
+        if not ok then return true end
+        for _, object in ipairs(objects) do
+            if object:IsDescendantOf(gui) and (object:IsA("GuiButton") or object:IsA("TextBox") or object:IsA("ScrollingFrame")) then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function targetOfPart(part)
+        local ancestor = part
+        while ancestor and ancestor ~= workspace do
+            if ancestor:IsA("Model") then
+                local player = Players:GetPlayerFromCharacter(ancestor)
+                if player then return player end
+            end
+            ancestor = ancestor.Parent
+        end
+        return nil
+    end
+
+    local function triggerStep(dt)
+        local function reset()
+            triggerElapsed = 0
+            if ctx.ResetTrigger then ctx.ResetTrigger() end
+        end
+        if not settings.Triggerbot or not enabled() or isBusy() then reset(); return end
+        if not windowFocused or (ctx.MenuOpen and ctx.MenuOpen()) then reset(); return end
+        if ctx.InputAllowed and not ctx.InputAllowed() then reset(); return end
+        if UIS:GetFocusedTextBox() or pointerOverHub() then reset(); return end
+        local localCharacter = me.Character
+        local humanoid = localCharacter and localCharacter:FindFirstChildOfClass("Humanoid")
+        if not humanoid or humanoid.Health <= 0 then reset(); return end
+        local tool = localCharacter:FindFirstChildOfClass("Tool")
+        local camera = workspace.CurrentCamera
+        if not tool or tool.Enabled == false or not camera then reset(); return end
+        local center = camera.ViewportSize / 2
+        local ray = camera:ViewportPointToRay(center.X, center.Y)
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = {localCharacter, camera}
+        params.IgnoreWater = true
+        local hit = workspace:Raycast(ray.Origin, ray.Direction * 5000, params)
+        if not hit then reset(); return end
+        local player = targetOfPart(hit.Instance)
+        if not player or not api.AllowsTarget(player, hit.Instance) then reset(); return end
+        if settings.HitPart == "Head" and hit.Instance.Name ~= "Head" then reset(); return end
+        if settings.HitPart == "Body" and hit.Instance.Name == "Head" then reset(); return end
+        triggerElapsed = triggerElapsed + math.min(tonumber(dt) or 0, 0.1)
+        if ctx.TriggerCandidate and not ctx.TriggerCandidate(player, hit.Instance, dt) then return end
+        local interval = clamp((tonumber(settings.TriggerInterval) or 150) / 1000, 0.05, 0.5)
+        if triggerElapsed < interval or not api.AimAllowed(player) then return end
+        triggerElapsed = 0
+        local success, reason = false, "Mouse input API not available"
+        if ctx.Click then success, reason = ctx.Click(1) end
+        if not success then
+            local ok, err = pcall(tool.Activate, tool)
+            if ok then
+                task.defer(function() if tool and tool.Parent then pcall(tool.Deactivate, tool) end end)
+                success = true
+            else reason = tostring(reason) .. "; Tool:Activate: " .. tostring(err) end
+        end
+        if not success then settings.Triggerbot = false; reset(); notify("Triggerbot OFF: " .. tostring(reason)) end
+    end
+
+    local function refreshButtons()
+        for key, control in pairs(buttons) do
+            if control.kind == "toggle" then
+                control.button.Text = control.label .. (settings[key] and " : ON" or " : OFF")
+            elseif control.kind == "color" then
+                local index = clamp(math.floor(tonumber(settings[key]) or 1), 1, #colors)
+                control.button.Text = control.label .. ": " .. colors[index][1]
+                control.button.TextColor3 = colors[index][2]
+            end
+        end
+        if buttons.HitPart then buttons.HitPart.button.Text = "HIT PART: " .. tostring(settings.HitPart) end
+    end
+
+    local function addToggle(key, label, gameplay)
+        local control = ctx.Button(label, function()
+            if gameplay and not enabled() then notify("Sal del modo seguro para activar " .. label); return end
+            settings[key] = not settings[key]
+            if key == "Triggerbot" then triggerElapsed = 0 end
+            refreshButtons()
+        end)
+        buttons[key] = {button = control, kind = "toggle", label = label}
+    end
+
+    local function addColor(key, label)
+        local control = ctx.Button(label, function()
+            settings[key] = (tonumber(settings[key]) or 1) % #colors + 1
+            refreshButtons()
+        end)
+        buttons[key] = {button = control, kind = "color", label = label}
+    end
+
+    ctx.SetPage("Main")
+    ctx.Info("AIM / TRIGGER OPTIONS", 30)
+    addToggle("TeamCheck", "TEAM CHECK", false)
+    addToggle("WallCheck", "WALL CHECK", false)
+    local hitControl = ctx.Dropdown("HIT PART: " .. settings.HitPart, function()
+        return {{label = "Head", value = "Head"}, {label = "Body", value = "Body"}, {label = "Random", value = "Random"}}
+    end, function(option)
+        settings.HitPart = option.value
+        partChoices, chanceChoices = {}, {}
+        refreshButtons()
+    end)
+    buttons.HitPart = {button = hitControl, kind = "choice"}
+    ctx.Slider("AimSmoothness", "Aimbot response (higher = faster)", 1, 100, 1, "%")
+    ctx.Slider("AimV2Smoothness", "Aimbot V2 response", 1, 100, 1, "%")
+    ctx.Slider("HitChance", "Aim / trigger activation chance", 0, 100, 5, "%")
+    ctx.Info("Hit Chance decide si se activa la asistencia; no garantiza impactos ni altera el dano. Random conserva la parte elegida durante 0.25 s.", 64)
+    addToggle("Triggerbot", "TRIGGERBOT", true)
+    ctx.Slider("TriggerInterval", "Trigger minimum interval", 50, 500, 25, " ms")
+    ctx.Info("Triggerbot usa el centro de la pantalla, requiere Tool equipada y pausa al escribir o pulsar el menu. Head/Body filtra la parte bajo la mira. La cadencia real la decide el arma.", 85)
+
+    ctx.SetPage("Visuals")
+    ctx.Info("ESP OPTIONS (usa el interruptor ESP de Main)", 42)
+    addToggle("ESPBox", "ESP BOX", false)
+    addToggle("ESPNames", "ESP NAMES", false)
+    addToggle("ESPHealthBar", "ESP HEALTH BAR", false)
+    addToggle("ESPHealthText", "ESP HEALTH TEXT", false)
+    addToggle("ESPDistance", "ESP DISTANCE", false)
+    addToggle("ESPLookDirection", "ESP LOOK DIRECTION", false)
+    addToggle("ESPSkeleton", "ESP SKELETON", false)
+    addToggle("ESPShowTeammates", "ESP SHOW TEAMMATES", false)
+    addToggle("ESPHighlight", "ESP HIGHLIGHT", false)
+    ctx.Slider("ESPMaxDistance", "ESP max distance", 50, 5000, 50, " studs")
+    ctx.Slider("ESPTextSize", "ESP text size", 9, 24, 1, " px")
+    addColor("ESPVisibleColor", "ESP VISIBLE COLOR")
+    addColor("ESPHiddenColor", "ESP HIDDEN COLOR")
+    addColor("ESPTeammateColor", "ESP TEAMMATE COLOR")
+    ctx.Info("ESP lee personajes y salud replicados al cliente. Skeleton reconoce R6/R15; modelos personalizados pueden mostrar menos segmentos. Un jugador no cargado no puede dibujarse.", 82)
+    refreshButtons()
+
+    function api.Stop()
+        settings.Triggerbot = false
+        triggerElapsed = 0
+        partChoices, chanceChoices = {}, {}
+        api.ClearESP()
+        refreshButtons()
+    end
+
+    function api.Destroy()
+        if not alive then return end
+        api.Stop()
+        alive = false
+        for _, connection in ipairs(connections) do
+            if connection.Connected then connection:Disconnect() end
+        end
+        connections = {}
+        overlay:Destroy()
+    end
+
+    track(Players.PlayerRemoving:Connect(function(player)
+        clearVisual(player)
+        partChoices[player], chanceChoices[player], errorTimes[player] = nil, nil, nil
+    end))
+    track(me.CharacterRemoving:Connect(function()
+        triggerElapsed = 0
+        partChoices, chanceChoices = {}, {}
+        api.ClearESP()
+    end))
+    track(UIS.WindowFocusReleased:Connect(function() windowFocused = false; triggerElapsed = 0 end))
+    track(UIS.WindowFocused:Connect(function() windowFocused = true; triggerElapsed = 0 end))
+    track(RunService.Heartbeat:Connect(function(dt)
+        if not alive or not ctx.Active() then return end
+        local isEnabled = enabled()
+        if wasEnabled and not isEnabled then api.Stop() end
+        wasEnabled = isEnabled
+        uiElapsed = uiElapsed + dt
+        if uiElapsed >= 0.25 then uiElapsed = 0; refreshButtons() end
+        if isEnabled then
+            local ok, err = pcall(triggerStep, dt)
+            if not ok then
+                settings.Triggerbot = false
+                limitedError("trigger", "Triggerbot OFF: " .. tostring(err))
+            end
+        end
+    end))
+    return api
+end
+
+)(v48.context)
+-- END extras_extension.lua
+
+-- BEGIN gameplay_extension.lua
+v48.gameplay = (
+-- V4.8 portable client gameplay extension. Standard Lua syntax; Roblox APIs.
+-- Does not create server objects, grant inventory or fabricate combat outcomes.
+function(ctx)
+    local Players, RunService, UIS = ctx.Players, ctx.RunService, ctx.UIS
+    local player, settings = ctx.Player, ctx.Settings
+    local clamp = ctx.Clamp
+    local CAS = game:GetService("ContextActionService")
+    local api = {}
+    local alive = true
+    local connections, toolConnections, buttons = {}, {}, {}
+    local movement = {
+        Dash = false, DoubleJump = false, WallJump = false, Slide = false,
+        Sprint = false, LowGravity = false, AutoStrafe = false, InfiniteJumps = false,
+        ReturnAfterRespawn = false
+    }
+    local dashSpeed, sprintSpeed, strafeSpeed, gravityPercent = 60, 24, 32, 35
+    local lastDash, lastWall, lastSlide, lastJump = -10, -10, -10, -10
+    local impulseUntil, lastGrounded, extraJumpUsed = 0, os.clock(), false
+    local sprintOwner, sprintOriginal, sprintLast
+    local slideOwner, slideOriginal, slideLast, slideUntil
+    local gravityAttachment, gravityForce, gravityRoot
+    local respawnPosition, generation = nil, 0
+    local cameraMode, cameraState = "Normal", nil
+    local selectedSpectator = nil
+    local zoomDistance, freecamSpeed = 12, 26
+    local freePosition, freeYaw, freePitch
+    local history, playback, recordClock = {}, nil, 0
+    local autoReplay = false
+    local slot, primary, secondary, presets = 1, nil, nil, {}
+    local activations = 0
+    local statState = {kills = {total = 0}, damage = {total = 0}}
+    local actionName = "PrivateHub48Camera_" .. tostring(math.floor(os.clock() * 1000000))
+    local status, cameraStatus, inventoryStatus, statLabel, weaponLabel, presetButton
+    local primaryButton, secondaryButton, spectateButton, replayButton
+    local setCameraMode, stopCamera, refresh, stopMovement
+
+    local function enabled()
+        return alive and ctx.Active() and ctx.Enabled()
+    end
+
+    local function notice(message, isError)
+        ctx.Record("V4.8: " .. tostring(message), isError)
+        if status and status.Parent then status.Text = tostring(message) end
+        if ctx.Notify then ctx.Notify(tostring(message)) end
+    end
+
+    local function safe(callback, ...)
+        if not alive or not ctx.Active() then return end
+        local ok, err = pcall(callback, ...)
+        if not ok then
+            ctx.Record("V4.8 client: " .. tostring(err), true)
+            if api.Stop then pcall(api.Stop) end
+        end
+    end
+
+    local function connect(signal, callback)
+        local connection = signal:Connect(function(...) safe(callback, ...) end)
+        connections[#connections + 1] = connection
+        ctx.Track(connection)
+        return connection
+    end
+
+    local function requireEnabled()
+        if enabled() then return true end
+        notice("Desactiva SAFE MODE y TEST MODE para usar esta funcion.")
+        return false
+    end
+
+    local function characterParts()
+        local character = player.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if not character or not character.Parent or not humanoid or humanoid.Health <= 0
+            or not root or not root:IsA("BasePart") then return nil end
+        return character, humanoid, root
+    end
+
+    local function motionAllowed()
+        return enabled() and cameraMode == "Normal" and not settings.Fly
+            and not UIS:GetFocusedTextBox() and not (ctx.CameraBusy and ctx.CameraBusy())
+    end
+
+    local function inputBlocked()
+        return UIS:GetFocusedTextBox() ~= nil or (ctx.MenuOpen and ctx.MenuOpen())
+    end
+
+    local function direction(humanoid, root)
+        local vector = humanoid.MoveDirection
+        if vector.Magnitude < 0.05 then
+            local camera = workspace.CurrentCamera
+            vector = camera and camera.CFrame.LookVector or root.CFrame.LookVector
+        end
+        vector = Vector3.new(vector.X, 0, vector.Z)
+        if vector.Magnitude < 0.01 then vector = Vector3.new(0, 0, -1) end
+        return vector.Unit
+    end
+
+    local function restoreSprint()
+        if sprintOwner then
+            pcall(function()
+                if sprintOwner.Parent and sprintOwner.WalkSpeed == sprintLast then
+                    sprintOwner.WalkSpeed = sprintOriginal
+                end
+            end)
+        end
+        sprintOwner, sprintOriginal, sprintLast = nil, nil, nil
+    end
+
+    local function restoreSlide()
+        if slideOwner then
+            pcall(function()
+                if slideOwner.Parent and slideOwner.HipHeight == slideLast then
+                    slideOwner.HipHeight = slideOriginal
+                end
+            end)
+        end
+        slideOwner, slideOriginal, slideLast, slideUntil = nil, nil, nil, nil
+    end
+
+    local function removeGravity()
+        if gravityForce then pcall(function() gravityForce:Destroy() end) end
+        if gravityAttachment then pcall(function() gravityAttachment:Destroy() end) end
+        gravityForce, gravityAttachment, gravityRoot = nil, nil, nil
+    end
+
+    local function dash()
+        if not movement.Dash or not motionAllowed() then return end
+        local _, humanoid, root = characterParts()
+        local now = os.clock()
+        if not root or humanoid.Sit or now - lastDash < 0.7 then return end
+        lastDash, impulseUntil = now, now + 0.35
+        local velocity = root.AssemblyLinearVelocity
+        root.AssemblyLinearVelocity = direction(humanoid, root) * dashSpeed
+            + Vector3.new(0, velocity.Y, 0)
+    end
+
+    local function wallJump()
+        if not movement.WallJump or not motionAllowed() then return end
+        local character, humanoid, root = characterParts()
+        local now = os.clock()
+        if not root or humanoid.Sit or humanoid.FloorMaterial ~= Enum.Material.Air
+            or now - lastWall < 0.45 then return end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = {character}
+        params.RespectCanCollide = true
+        local forward = direction(humanoid, root)
+        local right = Vector3.new(-forward.Z, 0, forward.X)
+        local best
+        for _, vector in ipairs({forward, right, -right, -forward}) do
+            local hit = workspace:Raycast(root.Position, vector * 3.5, params)
+            if hit and math.abs(hit.Normal.Y) < 0.4
+                and (not best or hit.Distance < best.Distance) then best = hit end
+        end
+        if not best then return end
+        lastWall, impulseUntil = now, now + 0.35
+        root.AssemblyLinearVelocity = best.Normal * 34 + Vector3.new(0, 48, 0)
+        humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+    end
+
+    local function slide()
+        if not movement.Slide or not motionAllowed() then return end
+        local _, humanoid, root = characterParts()
+        local now = os.clock()
+        if not root or humanoid.Sit or humanoid.FloorMaterial == Enum.Material.Air
+            or now - lastSlide < 1.2 then return end
+        restoreSlide()
+        lastSlide, slideUntil, impulseUntil = now, now + 0.65, now + 0.65
+        slideOwner, slideOriginal = humanoid, humanoid.HipHeight
+        slideLast = math.max(0, slideOriginal - 1)
+        humanoid.HipHeight = slideLast
+        local velocity = root.AssemblyLinearVelocity
+        root.AssemblyLinearVelocity = direction(humanoid, root) * 37
+            + Vector3.new(0, velocity.Y, 0)
+    end
+
+    local function extraJump()
+        if ctx.BlockLegacyJump and ctx.BlockLegacyJump() then return end
+        if not (movement.DoubleJump or movement.InfiniteJumps) or not motionAllowed() or inputBlocked() then return end
+        local _, humanoid, root = characterParts()
+        local now = os.clock()
+        if not root or humanoid.Sit or humanoid.FloorMaterial ~= Enum.Material.Air
+            or now - lastGrounded < 0.16 or now - lastJump < 0.22
+            or (extraJumpUsed and not movement.InfiniteJumps) then return end
+        extraJumpUsed, lastJump, impulseUntil = true, now, now + 0.18
+        local velocity = root.AssemblyLinearVelocity
+        root.AssemblyLinearVelocity = Vector3.new(velocity.X, 48, velocity.Z)
+        humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+    end
+
+    local function addToggle(key, label)
+        buttons[key] = ctx.Button(label .. " : OFF", function()
+            if not movement[key] and not requireEnabled() then return end
+            local newValue = not movement[key]
+            if ctx.BeforeLegacyMovement then ctx.BeforeLegacyMovement(key, newValue) end
+            movement[key] = newValue
+            if key == "Sprint" and not movement[key] then restoreSprint() end
+            if key == "Slide" and not movement[key] then restoreSlide() end
+            if key == "LowGravity" and not movement[key] then removeGravity() end
+            if key == "ReturnAfterRespawn" and movement[key] and not respawnPosition then
+                movement[key] = false
+                notice("Guarda primero una posicion con SAVE RESPAWN POSITION.")
+            end
+            refresh()
+        end)
+        buttons[key]:SetAttribute("PH48Label", label)
+    end
+
+    local function saveCameraProperty(object, property, value)
+        local state = cameraState
+        if not state then return end
+        local entries = state.properties[object]
+        if not entries then entries = {}; state.properties[object] = entries end
+        local entry = entries[property]
+        if not entry then
+            entry = {original = object[property], hasOriginal = true}
+            entries[property] = entry
+        end
+        object[property] = value
+        entry.last = object[property]
+    end
+
+    local function applyZoom()
+        if not cameraState then return end
+        if not cameraState.zoom then
+            cameraState.zoom = {
+                minimum = player.CameraMinZoomDistance,
+                maximum = player.CameraMaxZoomDistance
+            }
+        end
+        player.CameraMinZoomDistance = 0.5
+        player.CameraMaxZoomDistance = zoomDistance
+        player.CameraMinZoomDistance = zoomDistance
+        cameraState.zoom.lastMin = player.CameraMinZoomDistance
+        cameraState.zoom.lastMax = player.CameraMaxZoomDistance
+    end
+
+    stopCamera = function()
+        local old = cameraState
+        cameraMode, cameraState, playback = "Normal", nil, nil
+        pcall(function() CAS:UnbindAction(actionName) end)
+        if old then
+            if old.zoom then
+                pcall(function()
+                    if player.CameraMinZoomDistance == old.zoom.lastMin
+                        and player.CameraMaxZoomDistance == old.zoom.lastMax then
+                        player.CameraMinZoomDistance = 0.5
+                        player.CameraMaxZoomDistance = old.zoom.maximum
+                        player.CameraMinZoomDistance = old.zoom.minimum
+                    end
+                end)
+            end
+            for object, entries in pairs(old.properties) do
+                -- Restore CameraType last so a recovered default camera has its subject.
+                for property, entry in pairs(entries) do
+                    if property ~= "CameraType" then
+                        pcall(function()
+                            if object[property] == entry.last then
+                                local original = entry.original
+                                if property == "CameraSubject" and original and not original.Parent then
+                                    local _, humanoid = characterParts()
+                                    original = humanoid
+                                end
+                                object[property] = original
+                            end
+                        end)
+                    end
+                end
+                local entry = entries.CameraType
+                if entry then pcall(function()
+                    if object.CameraType == entry.last then object.CameraType = entry.original end
+                end) end
+            end
+        end
+        if ctx.SetCameraBusy then ctx.SetCameraBusy(false) end
+        if cameraStatus and cameraStatus.Parent then cameraStatus.Text = "CAMERA: Normal" end
+    end
+
+    local function suppressCharacterKeys()
+        CAS:BindActionAtPriority(actionName, function()
+            if cameraMode == "Freecam" or cameraMode == "Replay" then
+                return Enum.ContextActionResult.Sink
+            end
+            return Enum.ContextActionResult.Pass
+        end, false, 3000, Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S,
+            Enum.KeyCode.D, Enum.KeyCode.Space, Enum.KeyCode.Q, Enum.KeyCode.E,
+            Enum.KeyCode.Up, Enum.KeyCode.Down, Enum.KeyCode.Left, Enum.KeyCode.Right)
+    end
+
+    local function spectatorSubject()
+        local target = selectedSpectator
+        if not target or target.Parent ~= Players or target == player then return nil end
+        local character = target.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        return humanoid and humanoid.Health > 0 and humanoid or nil
+    end
+
+    setCameraMode = function(mode, frames)
+        if cameraMode == mode then stopCamera(); refresh(); return end
+        if not requireEnabled() then return end
+        local camera = workspace.CurrentCamera
+        if not camera then notice("No hay una camara activa."); return end
+        local subject
+        if mode == "Spectator" then
+            subject = spectatorSubject()
+            if not subject then notice("Selecciona un jugador vivo en SPECTATOR TARGET."); return end
+        elseif mode == "Third Person" or mode == "Zoom" then
+            local _, humanoid = characterParts()
+            subject = humanoid
+            if not subject then notice("Espera a que aparezca tu personaje."); return end
+        elseif mode == "Replay" and (not frames or #frames < 2) then
+            notice("Aun no hay al menos dos muestras de camara para reproducir."); return
+        end
+        stopCamera()
+        if ctx.BeforeLegacyCamera then ctx.BeforeLegacyCamera(mode) end
+        if ctx.StopScene then ctx.StopScene() end
+        if ctx.StopFly then ctx.StopFly() end
+        restoreSlide()
+        cameraState = {camera = camera, properties = {}}
+        cameraMode = mode
+        if ctx.SetCameraBusy then ctx.SetCameraBusy(true) end
+        if mode == "Freecam" then
+            freePosition = camera.CFrame.Position
+            local look = camera.CFrame.LookVector
+            freeYaw, freePitch = math.atan2(-look.X, -look.Z), math.asin(clamp(look.Y, -1, 1))
+            saveCameraProperty(camera, "CameraType", Enum.CameraType.Scriptable)
+            saveCameraProperty(camera, "CFrame", camera.CFrame)
+            suppressCharacterKeys()
+        elseif mode == "Replay" then
+            playback = {frames = frames, index = 1, elapsed = 0}
+            saveCameraProperty(camera, "CameraType", Enum.CameraType.Scriptable)
+            saveCameraProperty(camera, "CFrame", frames[1].cf)
+            saveCameraProperty(camera, "FieldOfView", frames[1].fov)
+            suppressCharacterKeys()
+        else
+            saveCameraProperty(player, "CameraMode", Enum.CameraMode.Classic)
+            saveCameraProperty(camera, "CameraType", Enum.CameraType.Custom)
+            saveCameraProperty(camera, "CameraSubject", subject)
+            applyZoom()
+        end
+        refresh()
+    end
+
+    local function replay()
+        if not requireEnabled() then return end
+        if cameraMode == "Replay" then stopCamera(); refresh(); return end
+        local frames = {}
+        for _, sample in ipairs(history) do
+            frames[#frames + 1] = {t = sample.t, cf = sample.cf, fov = sample.fov}
+        end
+        setCameraMode("Replay", frames)
+    end
+
+    local function cameraStep(dt)
+        local camera = workspace.CurrentCamera
+        if not camera then if cameraMode ~= "Normal" then stopCamera() end; return end
+        if not enabled() then
+            if cameraMode ~= "Normal" then stopCamera() end
+            return
+        end
+        if cameraMode == "Normal" then
+            recordClock = recordClock + dt
+            if recordClock >= 0.05 then
+                recordClock = recordClock % 0.05
+                local now = os.clock()
+                history[#history + 1] = {t = now, cf = camera.CFrame, fov = camera.FieldOfView}
+                while #history > 180 or (#history > 1 and now - history[1].t > 6) do
+                    table.remove(history, 1)
+                end
+            end
+            return
+        end
+        if not cameraState or cameraState.camera ~= camera then stopCamera(); refresh(); return end
+        if cameraMode == "Spectator" then
+            local subject = spectatorSubject()
+            if not subject then stopCamera(); refresh(); notice("El objetivo de espectador ya no esta disponible."); return end
+            if camera.CameraSubject ~= subject then saveCameraProperty(camera, "CameraSubject", subject) end
+        elseif cameraMode == "Freecam" then
+            if camera.CameraType ~= Enum.CameraType.Scriptable then stopCamera(); refresh(); return end
+            local delta = math.min(dt, 0.1)
+            local x, y, z, yaw, pitch = 0, 0, 0, 0, 0
+            if not inputBlocked() then
+                if UIS:IsKeyDown(Enum.KeyCode.W) then z = z - 1 end
+                if UIS:IsKeyDown(Enum.KeyCode.S) then z = z + 1 end
+                if UIS:IsKeyDown(Enum.KeyCode.A) then x = x - 1 end
+                if UIS:IsKeyDown(Enum.KeyCode.D) then x = x + 1 end
+                if UIS:IsKeyDown(Enum.KeyCode.Q) then y = y - 1 end
+                if UIS:IsKeyDown(Enum.KeyCode.E) then y = y + 1 end
+                if UIS:IsKeyDown(Enum.KeyCode.Left) then yaw = yaw + 1 end
+                if UIS:IsKeyDown(Enum.KeyCode.Right) then yaw = yaw - 1 end
+                if UIS:IsKeyDown(Enum.KeyCode.Up) then pitch = pitch + 1 end
+                if UIS:IsKeyDown(Enum.KeyCode.Down) then pitch = pitch - 1 end
+            end
+            freeYaw = freeYaw + yaw * delta * 1.5
+            freePitch = clamp(freePitch + pitch * delta * 1.2, -1.5, 1.5)
+            local rotation = CFrame.Angles(0, freeYaw, 0) * CFrame.Angles(freePitch, 0, 0)
+            local vector = rotation:VectorToWorldSpace(Vector3.new(x, 0, z)) + Vector3.new(0, y, 0)
+            if vector.Magnitude > 0 then freePosition = freePosition + vector.Unit * freecamSpeed * delta end
+            saveCameraProperty(camera, "CFrame", CFrame.new(freePosition) * rotation)
+            local _, humanoid = characterParts()
+            if humanoid then humanoid:Move(Vector3.zero, false) end
+        elseif cameraMode == "Replay" then
+            if camera.CameraType ~= Enum.CameraType.Scriptable then stopCamera(); refresh(); return end
+            local replayState = playback
+            if not replayState then stopCamera(); refresh(); return end
+            replayState.elapsed = replayState.elapsed + dt
+            local frames = replayState.frames
+            local position = frames[1].t + replayState.elapsed
+            if position >= frames[#frames].t then stopCamera(); refresh(); return end
+            while replayState.index < #frames - 1 and frames[replayState.index + 1].t < position do
+                replayState.index = replayState.index + 1
+            end
+            local a, b = frames[replayState.index], frames[replayState.index + 1]
+            local alpha = clamp((position - a.t) / math.max(0.001, b.t - a.t), 0, 1)
+            saveCameraProperty(camera, "CFrame", a.cf:Lerp(b.cf, alpha))
+            saveCameraProperty(camera, "FieldOfView", a.fov + (b.fov - a.fov) * alpha)
+            local _, humanoid = characterParts()
+            if humanoid then humanoid:Move(Vector3.zero, false) end
+        end
+    end
+
+    local function ownedTools()
+        local list, parents = {}, {}
+        local backpack = player:FindFirstChildOfClass("Backpack")
+        if backpack then parents[#parents + 1] = backpack end
+        if player.Character then parents[#parents + 1] = player.Character end
+        for _, parent in ipairs(parents) do
+            if parent then
+                for _, object in ipairs(parent:GetChildren()) do
+                    if object:IsA("Tool") then list[#list + 1] = object end
+                end
+            end
+        end
+        table.sort(list, function(a, b) return a.Name:lower() < b.Name:lower() end)
+        return list
+    end
+
+    local function toolByName(name)
+        if not name then return nil end
+        for _, tool in ipairs(ownedTools()) do if tool.Name == name then return tool end end
+        return nil
+    end
+
+    local function equippedTool()
+        local character = player.Character
+        return character and character:FindFirstChildOfClass("Tool") or nil
+    end
+
+    local function equip(name)
+        if not requireEnabled() then return end
+        local _, humanoid = characterParts()
+        local tool = toolByName(name)
+        if not humanoid or not tool then notice("Esa herramienta no esta en tu inventario actual."); return end
+        humanoid:EquipTool(tool)
+        notice("Equipado solicitado: " .. tool.Name .. ". El juego puede aplicar sus propias restricciones.")
+    end
+
+    local function inventoryOptions()
+        local choices, seen = {}, {}
+        for _, tool in ipairs(ownedTools()) do
+            if not seen[tool.Name] then
+                seen[tool.Name] = true
+                choices[#choices + 1] = {label = tool.Name, name = tool.Name}
+            end
+        end
+        if #choices == 0 then choices[1] = {label = "Sin Tools visibles en Backpack/Character"} end
+        return choices
+    end
+
+    local function scanTools()
+        local present = {}
+        for _, tool in ipairs(ownedTools()) do
+            present[tool] = true
+            if not toolConnections[tool] then
+                toolConnections[tool] = tool.Activated:Connect(function()
+                    if alive and enabled() then activations = activations + 1 end
+                end)
+            end
+        end
+        for tool, connection in pairs(toolConnections) do
+            if not present[tool] then connection:Disconnect(); toolConnections[tool] = nil end
+        end
+    end
+
+    local function numeric(value)
+        return type(value) == "number" and value == value and math.abs(value) < math.huge
+    end
+
+    local statNames = {
+        kills = {"Kills", "Eliminations", "Eliminaciones"},
+        damage = {"DamageDealt", "TotalDamageDealt", "DamageDone", "DanoInfligido"}
+    }
+
+    local function explicitStat(kind)
+        for _, containerName in ipairs({"leaderstats", "Stats", "stats"}) do
+            local container = player:FindFirstChild(containerName)
+            if container then
+                for _, name in ipairs(statNames[kind]) do
+                    local object = container:FindFirstChild(name)
+                    if object and (object:IsA("IntValue") or object:IsA("NumberValue")) and numeric(object.Value) then
+                        return object.Value, object, name, containerName .. "." .. name
+                    end
+                end
+            end
+        end
+        for _, name in ipairs(statNames[kind]) do
+            local value = player:GetAttribute(name)
+            if numeric(value) then return value, player, name, "Player attribute: " .. name end
+        end
+        return nil
+    end
+
+    local function updateStats()
+        local lines = {}
+        for _, kind in ipairs({"kills", "damage"}) do
+            local value, object, name, path = explicitStat(kind)
+            local state = statState[kind]
+            if value ~= nil then
+                if state.object == object and state.name == name and state.last ~= nil then
+                    local change = math.max(0, value - state.last)
+                    state.total = state.total + change
+                    if kind == "kills" and change > 0 and autoReplay and cameraMode == "Normal" and enabled() then
+                        replay()
+                    end
+                end
+                state.object, state.name, state.last, state.path = object, name, value, path
+                lines[#lines + 1] = (kind == "kills" and "KILLS" or "DAMAGE DEALT") .. ": "
+                    .. tostring(value) .. " | session +" .. tostring(state.total) .. "\n" .. path
+            else
+                state.object, state.name, state.last, state.path = nil, nil, nil, nil
+                lines[#lines + 1] = (kind == "kills" and "KILLS" or "DAMAGE DEALT")
+                    .. ": N/D (el juego no publica una estadistica compatible)"
+            end
+        end
+        statLabel.Text = table.concat(lines, "\n")
+    end
+
+    local function weaponDetails()
+        local tool = equippedTool()
+        local lines = {"Activaciones de Tool observadas: " .. tostring(activations)
+            .. " (no equivalen a disparos/impactos confirmados)"}
+        if not tool then
+            lines[#lines + 1] = "Arma equipada: ninguna Tool visible"
+        else
+            lines[#lines + 1] = "Tool: " .. tool.Name .. " | Enabled: " .. tostring(tool.Enabled)
+            local shown = 0
+            for _, name in ipairs({"Ammo", "Magazine", "MagazineSize", "Clip", "Damage", "FireRate", "ReloadTime"}) do
+                local value = tool:GetAttribute(name)
+                if value ~= nil and (type(value) == "string" or type(value) == "number" or type(value) == "boolean") then
+                    lines[#lines + 1] = name .. " = " .. tostring(value):sub(1, 60)
+                    shown = shown + 1
+                end
+            end
+            if shown == 0 then lines[#lines + 1] = "Sin atributos de arma compatibles publicados." end
+        end
+        weaponLabel.Text = table.concat(lines, "\n")
+    end
+
+    refresh = function()
+        for key, button in pairs(buttons) do
+            if button.Parent then button.Text = button:GetAttribute("PH48Label") .. (movement[key] and " : ON" or " : OFF") end
+        end
+        if cameraStatus then cameraStatus.Text = "CAMERA: " .. cameraMode .. " | Zoom: " .. tostring(zoomDistance) .. " studs" end
+        if presetButton then presetButton.Text = "LOADOUT SLOT: " .. tostring(slot) .. (presets[slot] and " (saved)" or " (empty)") end
+        if primaryButton then primaryButton.Text = "PRIMARY OWNED TOOL: " .. (primary or "NONE") end
+        if secondaryButton then secondaryButton.Text = "SECONDARY OWNED TOOL: " .. (secondary or "NONE") end
+        if spectateButton then spectateButton.Text = "SPECTATOR TARGET: " .. (selectedSpectator and selectedSpectator.Name or "NONE") end
+        if replayButton then replayButton.Text = "AUTO CAMERA REPLAY ON KILL STAT: " .. (autoReplay and "ON" or "OFF") end
+        if inventoryStatus then
+            inventoryStatus.Text = "Se seleccionan y equipan Tools que ya posees. Los presets duran esta sesion; no conceden armas ni skins."
+        end
+    end
+
+    ctx.SetPage("Main")
+    ctx.Info("V4.8 CLIENT GAMEPLAY", 28)
+    status = ctx.Info("Funciones locales. El servidor puede corregir movimiento y equipamiento. Q: Dash; E: Wall Jump; C: Slide; salto adicional: Space.", 78)
+    for _, entry in ipairs({
+        {"Dash", "Dash [Q]"}, {"DoubleJump", "Double Jump"}, {"InfiniteJumps", "Infinite Double Jumps"},
+        {"WallJump", "Wall Jump [E]"}, {"Slide", "Slide [C]"}, {"Sprint", "Sprint"},
+        {"LowGravity", "Low Gravity (local force)"}, {"AutoStrafe", "Auto Strafe (airborne)"}
+    }) do addToggle(entry[1], entry[2]) end
+    ctx.Button("DASH NOW", dash)
+    ctx.Button("WALL JUMP NOW", wallJump)
+    ctx.Button("SLIDE NOW", slide)
+    ctx.Button("SPRINT SPEED: 24", function(button)
+        sprintSpeed = sprintSpeed >= 40 and 16 or sprintSpeed + 4
+        button.Text = "SPRINT SPEED: " .. tostring(sprintSpeed)
+    end)
+    ctx.Button("AUTO STRAFE SPEED: 32", function(button)
+        strafeSpeed = strafeSpeed >= 64 and 16 or strafeSpeed + 8
+        button.Text = "AUTO STRAFE SPEED: " .. tostring(strafeSpeed)
+    end)
+    ctx.Button("LOW GRAVITY: 35%", function(button)
+        gravityPercent = gravityPercent >= 85 and 15 or gravityPercent + 10
+        button.Text = "LOW GRAVITY: " .. tostring(gravityPercent) .. "%"
+    end)
+    ctx.Info("CUSTOM RESPAWN POSITION", 28)
+    ctx.Info("Vuelve a una posicion guardada despues de que el juego te reaparezca. No cambia la espera ni fuerza un respawn del servidor.", 70)
+    ctx.Button("SAVE RESPAWN POSITION", function()
+        if not requireEnabled() then return end
+        local _, _, root = characterParts()
+        if not root then notice("Tu personaje aun no esta disponible."); return end
+        respawnPosition = root.CFrame
+        notice("Posicion guardada para esta sesion.")
+    end)
+    addToggle("ReturnAfterRespawn", "Return to saved position after respawn")
+    ctx.Button("CLEAR RESPAWN POSITION", function()
+        movement.ReturnAfterRespawn, respawnPosition = false, nil
+        generation = generation + 1
+        refresh()
+    end)
+
+    ctx.Info("OWNED WEAPONS / LOADOUTS", 28)
+    inventoryStatus = ctx.Info("", 80)
+    primaryButton = ctx.Dropdown("PRIMARY OWNED TOOL: NONE", inventoryOptions, function(choice)
+        primary = choice.name; refresh()
+    end)
+    secondaryButton = ctx.Dropdown("SECONDARY OWNED TOOL: NONE", inventoryOptions, function(choice)
+        secondary = choice.name; refresh()
+    end)
+    ctx.Button("WEAPON RANDOMIZER (OWNED TOOLS)", function()
+        if not requireEnabled() then return end
+        local choices = inventoryOptions()
+        if not choices[1] or not choices[1].name then notice("No se encontraron Tools propias para seleccionar."); return end
+        local index = math.random(1, #choices)
+        primary = choices[index].name
+        table.remove(choices, index)
+        secondary = #choices > 0 and choices[math.random(1, #choices)].name or nil
+        refresh()
+        equip(primary)
+    end)
+    ctx.Button("EQUIP PRIMARY", function() equip(primary) end)
+    ctx.Button("EQUIP SECONDARY", function() equip(secondary) end)
+    presetButton = ctx.Button("LOADOUT SLOT: 1 (empty)", function()
+        slot = slot % 3 + 1; refresh()
+    end)
+    ctx.Button("SAVE LOADOUT PRESET", function()
+        if not primary or not toolByName(primary) then notice("Selecciona una Tool primaria que poseas."); return end
+        presets[slot] = {primary = primary, secondary = secondary}
+        refresh()
+        notice("Preset " .. tostring(slot) .. " guardado en esta sesion.")
+    end)
+    ctx.Button("LOAD LOADOUT PRESET", function()
+        if not requireEnabled() then return end
+        local preset = presets[slot]
+        if not preset then notice("Esta ranura esta vacia."); return end
+        primary, secondary = preset.primary, preset.secondary
+        refresh()
+        equip(primary)
+        if secondary and not toolByName(secondary) then notice("La Tool secundaria guardada ya no esta en tu inventario.") end
+    end)
+    ctx.Button("CLEAR LOADOUT PRESET", function() presets[slot] = nil; refresh() end)
+
+    ctx.Info("KILL / DAMAGE COUNTERS", 28)
+    statLabel = ctx.Info("Comprobando estadisticas replicadas...", 112)
+    ctx.Button("RESET SESSION COUNTER BASELINE", function()
+        updateStats()
+        statState.kills.total, statState.damage.total = 0, 0
+        updateStats()
+    end)
+    ctx.Info("WEAPON TESTING / INSPECTION", 28)
+    weaponLabel = ctx.Info("Sin Tool equipada.", 178)
+    ctx.Button("REFRESH WEAPON DETAILS", weaponDetails)
+    ctx.Button("RESET OBSERVED TOOL ACTIVATIONS", function() activations = 0; weaponDetails() end)
+    ctx.Info("SERVER FEATURES", 28)
+    ctx.Info("Las siguientes mecanicas de la arena V4.8 eran ejecutadas por su servidor. No hay adaptador de servidor para el juego actual.", 76)
+    for _, label in ipairs({"BOT SPAWNER", "ONE SHOT MODE", "INFINITE AMMO"}) do
+        local name = label
+        ctx.Button(name .. " : UNAVAILABLE", function()
+            notice(name .. ": requiere soporte del servidor; no se ha activado.")
+        end)
+    end
+    ctx.Button("STOP V4.8 GAMEPLAY / RESTORE", function() api.Stop() end)
+
+    ctx.SetPage("Visuals")
+    ctx.Info("V4.8 CAMERA", 28)
+    cameraStatus = ctx.Info("CAMERA: Normal", 46)
+    ctx.Info("Los modos de camara son excluyentes y pausan los automatismos de combate. Oculta el menu para FREECAM: WASD, Q/E y flechas.", 76)
+    ctx.Button("FREECAM", function() setCameraMode("Freecam") end)
+    ctx.Button("THIRD PERSON", function() setCameraMode("Third Person") end)
+    ctx.Button("CUSTOM CAMERA ZOOM", function() setCameraMode("Zoom") end)
+    ctx.Button("CAMERA ZOOM DISTANCE: 12", function(button)
+        zoomDistance = zoomDistance >= 30 and 6 or zoomDistance + 2
+        button.Text = "CAMERA ZOOM DISTANCE: " .. tostring(zoomDistance)
+        if cameraMode == "Third Person" or cameraMode == "Zoom" or cameraMode == "Spectator" then applyZoom() end
+        refresh()
+    end)
+    ctx.Button("FREECAM SPEED: 26", function(button)
+        freecamSpeed = freecamSpeed >= 66 and 10 or freecamSpeed + 8
+        button.Text = "FREECAM SPEED: " .. tostring(freecamSpeed)
+    end)
+    spectateButton = ctx.Dropdown("SPECTATOR TARGET: NONE", function()
+        local choices = {{label = "NONE"}}
+        for _, target in ipairs(Players:GetPlayers()) do
+            if target ~= player then choices[#choices + 1] = {label = target.DisplayName .. " (@" .. target.Name .. ")", player = target} end
+        end
+        return choices
+    end, function(choice)
+        selectedSpectator = choice.player
+        if cameraMode == "Spectator" then
+            stopCamera()
+            if selectedSpectator then setCameraMode("Spectator") end
+        end
+        refresh()
+    end)
+    ctx.Button("SPECTATOR", function() setCameraMode("Spectator") end)
+    ctx.Button("CLEAR SPECTATOR TARGET", function()
+        selectedSpectator = nil
+        if cameraMode == "Spectator" then stopCamera() end
+        refresh()
+    end)
+    ctx.Info("CAMERA REPLAY: ultimos 6 segundos de tu camara. El mundo sigue en vivo; no es una grabacion de bajas ni reconstruye a otros jugadores.", 78)
+    ctx.Button("PLAY / STOP CAMERA REPLAY", replay)
+    replayButton = ctx.Button("AUTO CAMERA REPLAY ON KILL STAT: OFF", function()
+        if not autoReplay and not requireEnabled() then return end
+        if not autoReplay and not explicitStat("kills") then notice("El juego no publica un contador de bajas compatible."); return end
+        autoReplay = not autoReplay; refresh()
+    end)
+    ctx.Button("RESTORE V4.8 CAMERA", function() stopCamera(); refresh() end)
+
+    stopMovement = function()
+        restoreSprint()
+        restoreSlide()
+        removeGravity()
+        extraJumpUsed = false
+    end
+
+    function api.Stop()
+        for key in pairs(movement) do movement[key] = false end
+        autoReplay = false
+        generation = generation + 1
+        stopCamera()
+        stopMovement()
+        history = {}
+        refresh()
+    end
+
+    function api.SetMovementEnabled(key, value)
+        if movement[key] == nil then return false end
+        value = value == true
+        if value and not enabled() then return false end
+        movement[key] = value
+        if key == "Sprint" and not value then restoreSprint() end
+        if key == "Slide" and not value then restoreSlide() end
+        if key == "LowGravity" and not value then removeGravity() end
+        if key == "DoubleJump" or key == "InfiniteJumps" then extraJumpUsed = false end
+        refresh()
+        return true
+    end
+
+    function api.GetMovementEnabled(key) return movement[key] == true end
+
+    function api.StopCamera()
+        stopCamera()
+        refresh()
+    end
+
+    function api.CameraBusy()
+        return cameraMode ~= "Normal"
+    end
+
+    function api.Destroy()
+        if not alive then return end
+        api.Stop()
+        alive = false
+        for _, connection in ipairs(connections) do pcall(function() connection:Disconnect() end) end
+        for tool, connection in pairs(toolConnections) do
+            pcall(function() connection:Disconnect() end)
+            toolConnections[tool] = nil
+        end
+        history, presets = {}, {}
+    end
+
+    local scanClock = 0
+    connect(RunService.Heartbeat, function(dt)
+        if not enabled() then
+            if cameraMode ~= "Normal" then stopCamera() end
+            stopMovement()
+            return
+        end
+        local now = os.clock()
+        local _, humanoid, root = characterParts()
+        if humanoid and humanoid.FloorMaterial ~= Enum.Material.Air then
+            lastGrounded, extraJumpUsed = now, false
+        end
+        if slideOwner and (not movement.Slide or now >= slideUntil or humanoid ~= slideOwner or not motionAllowed()) then restoreSlide() end
+        if movement.Sprint and humanoid and cameraMode == "Normal" and not settings.Fly then
+            if sprintOwner ~= humanoid then
+                restoreSprint()
+                sprintOwner, sprintOriginal = humanoid, humanoid.WalkSpeed
+            end
+            if sprintLast ~= sprintSpeed then
+                humanoid.WalkSpeed = sprintSpeed
+                sprintLast = humanoid.WalkSpeed
+            end
+        elseif sprintOwner then restoreSprint() end
+        if movement.LowGravity and root and not humanoid.Sit and cameraMode == "Normal" and not settings.Fly then
+            if gravityRoot ~= root or not gravityForce or not gravityForce.Parent then
+                removeGravity()
+                gravityRoot = root
+                gravityAttachment = Instance.new("Attachment")
+                gravityAttachment.Name = "PrivateHub48GravityAttachment"
+                gravityAttachment.Parent = root
+                gravityForce = Instance.new("VectorForce")
+                gravityForce.Name = "PrivateHub48LocalGravity"
+                gravityForce.Attachment0 = gravityAttachment
+                gravityForce.RelativeTo = Enum.ActuatorRelativeTo.World
+                gravityForce.ApplyAtCenterOfMass = true
+                gravityForce.Parent = root
+            end
+            local mass = root.AssemblyMass
+            if numeric(mass) and mass > 0 then
+                gravityForce.Force = Vector3.new(0, mass * workspace.Gravity * (1 - gravityPercent / 100), 0)
+            else removeGravity() end
+        elseif gravityForce then removeGravity() end
+        if movement.AutoStrafe and root and not humanoid.Sit and motionAllowed() and not inputBlocked()
+            and humanoid.FloorMaterial == Enum.Material.Air and now > impulseUntil
+            and humanoid.MoveDirection.Magnitude > 0.05 then
+            local forward = direction(humanoid, root)
+            local right = Vector3.new(-forward.Z, 0, forward.X)
+            local side = math.sin(now * 8) >= 0 and 1 or -1
+            local heading = (forward + right * side * 0.65).Unit
+            local velocity = root.AssemblyLinearVelocity
+            root.AssemblyLinearVelocity = heading * strafeSpeed + Vector3.new(0, velocity.Y, 0)
+        end
+        scanClock = scanClock + dt
+        if scanClock >= 0.5 then
+            scanClock = scanClock % 0.5
+            scanTools()
+            updateStats()
+            weaponDetails()
+        end
+    end)
+    connect(RunService.RenderStepped, cameraStep)
+    connect(UIS.JumpRequest, extraJump)
+    connect(UIS.InputBegan, function(input, processed)
+        if processed or not motionAllowed() or inputBlocked() then return end
+        local name = input.KeyCode.Name
+        if name == settings.MenuKey or name == settings.CloseKey or name == settings.ManualKey then return end
+        if input.KeyCode == Enum.KeyCode.Q then dash()
+        elseif input.KeyCode == Enum.KeyCode.E then wallJump()
+        elseif input.KeyCode == Enum.KeyCode.C then slide() end
+    end)
+    connect(UIS.WindowFocusReleased, function()
+        restoreSlide()
+        if cameraMode == "Freecam" or cameraMode == "Replay" then stopCamera(); refresh() end
+    end)
+    connect(Players.PlayerRemoving, function(target)
+        if target == selectedSpectator then
+            selectedSpectator = nil
+            if cameraMode == "Spectator" then stopCamera() end
+            refresh()
+        end
+    end)
+    connect(player.CharacterRemoving, function()
+        generation = generation + 1
+        stopCamera()
+        stopMovement()
+        refresh()
+    end)
+    connect(player.CharacterAdded, function(character)
+        generation = generation + 1
+        local captured = generation
+        stopCamera()
+        stopMovement()
+        history = {}
+        refresh()
+        task.spawn(function()
+            local root = character:WaitForChild("HumanoidRootPart", 8)
+            local humanoid = character:WaitForChild("Humanoid", 8)
+            if root and humanoid and humanoid:IsA("Humanoid") and humanoid.Health > 0
+                and root:IsA("BasePart") and captured == generation and alive and enabled()
+                and player.Character == character and movement.ReturnAfterRespawn and respawnPosition then
+                safe(function()
+                    if ctx.BeforePositionChange then ctx.BeforePositionChange("respawn return") end
+                    root.CFrame = respawnPosition
+                    root.AssemblyLinearVelocity = Vector3.zero
+                    notice("Posicion de respawn aplicada localmente; el servidor puede corregirla.")
+                end)
+            end
+        end)
+    end)
+    connect(workspace:GetPropertyChangedSignal("CurrentCamera"), function()
+        if cameraMode ~= "Normal" then stopCamera(); refresh() end
+        history = {}
+    end)
+    scanTools()
+    updateStats()
+    weaponDetails()
+    refresh()
+    if ctx.AddRefresher then ctx.AddRefresher(refresh) end
+    return api
+end
+
+)(v48.context)
+-- END gameplay_extension.lua
+
+-- BEGIN effects_extension.lua
+v48.effects = (
+-- Best-effort removals of named client visual objects, with reversible ownership.
+-- Does not replace game modules, patch remotes or claim changes to server weapons.
+function(ctx)
+    local api = {}
+    local alive = true
+    local player, settings = ctx.Player, ctx.Settings
+    local Lighting = game:GetService("Lighting")
+    local playerGui = player:WaitForChild("PlayerGui", 10)
+    local entries, connections = {}, {}
+    local master, autoActivate = false, false
+    local interval, clock, activeTool = 0.15, 0, nil
+    local windowFocused = true
+    local function normalize(name) return string.lower(name):gsub("[^%w]", "") end
+    local rules = {
+        {key = "scope", label = "NO SCOPE OVERLAY", names = {scopeoverlay=true, sniperscope=true, scopemask=true, scopegui=true}},
+        {key = "reticle", label = "NO SCOPE RETICLE", names = {scopereticle=true, sniperreticle=true, scopecrosshair=true}},
+        {key = "tracer", label = "NO GUN TRACERS", names = {bullettracer=true, guntracer=true, bullettrail=true, tracerbeam=true}, fx=true},
+        {key = "muzzle", label = "NO MUZZLE FLASH", names = {muzzleflash=true, muzzlelight=true, muzzleflare=true}, fx=true},
+        {key = "hit", label = "NO HITMARKER", names = {hitmarker=true, hitmarkers=true, hitmarkergui=true}},
+        {key = "flash", label = "NO FLASHBANG OVERLAY", names = {flashbang=true, flashbangoverlay=true, flashbangeffect=true, flashbanggui=true, flashbangblur=true}, post=true},
+        {key = "burn", label = "NO BURN OVERLAY", names = {burnoverlay=true, burningoverlay=true, fireoverlay=true, burneffect=true}, post=true},
+        {key = "ads", label = "NO ADS VIGNETTE", names = {adsvignette=true, aimvignette=true, scopevignette=true}}
+    }
+    local selected, controls = {}, {}
+    for _, rule in ipairs(rules) do selected[rule.key] = true end
+
+    local function connected(signal, callback)
+        local connection = signal:Connect(function(...)
+            if not alive or not ctx.Active() then return end
+            local ok, err = pcall(callback, ...)
+            if not ok then ctx.Record("Client effects: " .. tostring(err), true) end
+        end)
+        connections[#connections + 1] = connection
+        ctx.Track(connection)
+        return connection
+    end
+
+    local function ignore(object)
+        return object == ctx.Gui or object:IsDescendantOf(ctx.Gui)
+    end
+
+    local function propertyFor(object, rule)
+        if object:IsA("GuiObject") then return "Visible" end
+        if object:IsA("ScreenGui") or object:IsA("BillboardGui") or object:IsA("SurfaceGui") then return "Enabled" end
+        if rule.fx and (object:IsA("ParticleEmitter") or object:IsA("Trail") or object:IsA("Beam") or object:IsA("Light")) then return "Enabled" end
+        if rule.post and (object:IsA("BlurEffect") or object:IsA("ColorCorrectionEffect") or object:IsA("BloomEffect")) then return "Enabled" end
+        return nil
+    end
+
+    local function affectedRule(object)
+        if ignore(object) then return nil end
+        local name = normalize(object.Name)
+        for _, rule in ipairs(rules) do
+            if selected[rule.key] and rule.names[name] then
+                local property = propertyFor(object, rule)
+                if property then return rule, property end
+            end
+        end
+        -- Named effect containers can hold unnamed emitters; only inspect one parent.
+        local parent = object.Parent
+        if parent and (object:IsA("ParticleEmitter") or object:IsA("Light") or object:IsA("Beam") or object:IsA("Trail")) then
+            local parentName = normalize(parent.Name)
+            for _, rule in ipairs(rules) do
+                if rule.fx and selected[rule.key] and rule.names[parentName] then return rule, "Enabled" end
+            end
+        end
+        return nil
+    end
+
+    local function removeEntry(object, restore)
+        local entry = entries[object]
+        if not entry then return end
+        entries[object] = nil
+        if entry.connection then entry.connection:Disconnect() end
+        if restore and object.Parent then
+            pcall(function() if object[entry.property] == false then object[entry.property] = entry.original end end)
+        end
+    end
+
+    local function restoreAll()
+        local objects = {}
+        for object in pairs(entries) do objects[#objects + 1] = object end
+        for _, object in ipairs(objects) do removeEntry(object, true) end
+    end
+
+    local function consider(object)
+        if not master or not ctx.Enabled() or not object.Parent or ignore(object) then return end
+        local rule, property = affectedRule(object)
+        if not rule or entries[object] then return end
+        local entry = {property = property, original = object[property], rule = rule.key, writing = false}
+        entries[object] = entry
+        local function apply()
+            if entry.writing or not alive or not master or not ctx.Enabled() or not object.Parent then return end
+            if object[property] ~= false then
+                -- Remember a later game write so restoring follows the live UI state.
+                entry.original = object[property]
+                entry.writing = true
+                object[property] = false
+                entry.writing = false
+            end
+        end
+        entry.connection = object:GetPropertyChangedSignal(property):Connect(function()
+            local ok, err = pcall(apply)
+            if not ok then removeEntry(object, true); ctx.Record("Visual removal: " .. tostring(err), true) end
+        end)
+        apply()
+    end
+
+    local function scan()
+        local roots = {playerGui, workspace.CurrentCamera, Lighting}
+        for _, name in ipairs({"Effects", "FX", "Debris", "Projectiles"}) do
+            local object = workspace:FindFirstChild(name)
+            if object then roots[#roots + 1] = object end
+        end
+        for _, root in pairs(roots) do
+            if root then
+                consider(root)
+                for _, object in ipairs(root:GetDescendants()) do consider(object) end
+            end
+        end
+    end
+
+    local function refresh()
+        local counts = {}
+        for object, entry in pairs(entries) do
+            if object.Parent then counts[entry.rule] = (counts[entry.rule] or 0) + 1 end
+        end
+        if controls.master then controls.master.Text = "OVERLAY / EFFECT REMOVALS: " .. (master and "ON" or "OFF") end
+        for _, rule in ipairs(rules) do
+            local button = controls[rule.key]
+            if button then
+                button.Text = rule.label .. ": " .. (selected[rule.key] and "SELECTED" or "OFF") .. " | " .. tostring(counts[rule.key] or 0)
+            end
+        end
+        if controls.auto then controls.auto.Text = "REPEAT TOOL ACTIVATION: " .. (autoActivate and "ON" or "OFF") end
+    end
+
+    local function stopActivation()
+        autoActivate = false
+        clock = 0
+        if activeTool then pcall(function() activeTool:Deactivate() end) end
+        activeTool = nil
+    end
+
+    ctx.SetPage("Visuals")
+    ctx.Info("LOCAL OVERLAY / EFFECT REMOVALS", 30)
+    ctx.Info("Oculta objetos visuales con nombres reconocidos. El numero muestra objetos encontrados; 0 significa que ese efecto no se ha localizado. No elimina efectos que el juego dibuje de otra forma.", 95)
+    controls.master = ctx.Button("OVERLAY / EFFECT REMOVALS: OFF", function()
+        if not master and not ctx.Enabled() then ctx.Notify("Sal de SAFE MODE primero."); return end
+        master = not master
+        if master then scan() else restoreAll() end
+        refresh()
+    end)
+    for _, rule in ipairs(rules) do
+        local key = rule.key
+        controls[key] = ctx.Button(rule.label, function()
+            selected[key] = not selected[key]
+            restoreAll()
+            if master then scan() end
+            refresh()
+        end)
+    end
+    ctx.Button("RESCAN LOCAL EFFECTS", function()
+        if master and ctx.Enabled() then scan() else ctx.Notify("Activa OVERLAY / EFFECT REMOVALS para buscar efectos.") end
+        refresh()
+    end)
+
+    ctx.SetPage("Main")
+    ctx.Info("WEAPON INPUT", 26)
+    ctx.Info("Repetir Tool:Activate puede servir para Tools estandar. No reduce la cadencia autorizada ni cambia spread, dano o municion.", 65)
+    controls.auto = ctx.Button("REPEAT TOOL ACTIVATION: OFF", function()
+        if autoActivate then stopActivation()
+        elseif ctx.Enabled() then autoActivate = true
+        else ctx.Notify("Sal de SAFE MODE primero.") end
+        refresh()
+    end)
+    controls.interval = ctx.Button("TOOL ACTIVATION INTERVAL: 150 ms", function()
+        interval = interval >= 0.5 and 0.1 or interval + 0.05
+        controls.interval.Text = "TOOL ACTIVATION INTERVAL: " .. tostring(math.floor(interval * 1000 + 0.5)) .. " ms"
+    end)
+    ctx.Info("FUNCIONES QUE NECESITAN INTEGRACION DEL JUEGO", 38)
+    ctx.Info("No Bullet Spread, Rapid Fire real, No Viewmodel Motion y No Camera Shake no tienen una API generica en estas versiones. No se modifican modulos internos ni se muestran interruptores que finjan hacerlo.", 105)
+    ctx.Info("Name / Level / Win Streak / Device Spoof: no implementados en el juego. Cambiar una etiqueta local no cambia tu identidad, tus estadisticas ni tu dispositivo para el servidor.", 95)
+    ctx.Info("Unlock Skins / Wraps / Charms / Emotes: no disponibles. Un script de cliente no concede inventario ni derechos de uso del servidor. No habia una implementacion real en el antiguo Lab.", 95)
+
+    function api.Stop()
+        master = false
+        restoreAll()
+        stopActivation()
+        refresh()
+    end
+
+    function api.Destroy()
+        if not alive then return end
+        api.Stop()
+        alive = false
+        for _, connection in ipairs(connections) do pcall(function() connection:Disconnect() end) end
+        connections = {}
+    end
+
+    if playerGui then connected(playerGui.DescendantAdded, consider) end
+    connected(Lighting.DescendantAdded, consider)
+    connected(Lighting.DescendantRemoving, function(object) removeEntry(object, true) end)
+    connected(workspace.DescendantAdded, consider)
+    connected(workspace.DescendantRemoving, function(object) removeEntry(object, true) end)
+    if playerGui then connected(playerGui.DescendantRemoving, function(object) removeEntry(object, true) end) end
+    connected(workspace:GetPropertyChangedSignal("CurrentCamera"), function() if master then scan() end end)
+    connected(ctx.UIS.WindowFocusReleased, function() windowFocused = false; stopActivation(); refresh() end)
+    connected(ctx.UIS.WindowFocused, function() windowFocused = true end)
+    connected(player.CharacterRemoving, stopActivation)
+    local refreshClock = 0
+    connected(ctx.RunService.Heartbeat, function(dt)
+        if not ctx.Enabled() then
+            if master or autoActivate or next(entries) then api.Stop() end
+            return
+        end
+        refreshClock = refreshClock + dt
+        if refreshClock >= 1 then
+            refreshClock = 0
+            local gone = {}
+            for object in pairs(entries) do if not object.Parent then gone[#gone + 1] = object end end
+            for _, object in ipairs(gone) do removeEntry(object, false) end
+            refresh()
+        end
+        if not autoActivate then return end
+        if settings.Triggerbot or settings.Ragebot or not windowFocused or (ctx.InputAllowed and not ctx.InputAllowed()) or (ctx.CameraBusy and ctx.CameraBusy())
+            or ctx.UIS:GetFocusedTextBox() or (ctx.MenuOpen and ctx.MenuOpen()) then
+            if activeTool then pcall(function() activeTool:Deactivate() end); activeTool = nil end
+            clock = 0
+            return
+        end
+        local character = player.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local tool = character and character:FindFirstChildOfClass("Tool")
+        if activeTool and activeTool ~= tool then
+            pcall(function() activeTool:Deactivate() end)
+            activeTool, clock = nil, 0
+        end
+        if not humanoid or humanoid.Health <= 0 or not tool or not tool.Enabled then
+            if activeTool then pcall(function() activeTool:Deactivate() end) end
+            activeTool, clock = nil, 0
+            return
+        end
+        clock = clock + dt
+        if clock < interval then return end
+        clock = 0
+        if activeTool then pcall(function() activeTool:Deactivate() end) end
+        activeTool = tool
+        local ok, err = pcall(function() tool:Activate() end)
+        if not ok then stopActivation(); ctx.Record("Tool autoactivation: " .. tostring(err), true); refresh() end
+    end)
+    if ctx.AddRefresher then ctx.AddRefresher(refresh) end
+    refresh()
+    return api
+end
+
+)(v48.context)
+-- END effects_extension.lua
+
+
+-- V4.9 integrates into the existing lifecycle; each factory owns only its additions.
+do
+    local ctx = copyTable(v48.context)
+    ctx.Enabled = function() return active and not v45.safe and not testMode and not v48.v49.stopping and not v48.v49.destroyed end
+    ctx.GetSelectedTarget = function() return selectedTarget end
+    ctx.GetExtras = function() return v48.extras end
+    ctx.ValidTarget = validTarget
+    ctx.WindowFocused = function() return v48.windowFocused end
+    ctx.SyntheticMouseActive = v48.syntheticMouseActive
+    ctx.RegisterCleanup = function(callback)
+        assert(type(callback) == "function", "cleanup must be a function")
+        v48.v49.cleanups[#v48.v49.cleanups + 1] = callback
+    end
+    ctx.SetLegacyMovement = function(key, value)
+        return v48.gameplay and v48.gameplay.SetMovementEnabled(key, value) or false
+    end
+    ctx.GetLegacyMovement = function(key)
+        return v48.gameplay and v48.gameplay.GetMovementEnabled(key) or false
+    end
+    ctx.ClaimCamera = function(owner)
+        if not ctx.Enabled() then return false end
+        if v48.v49.cameraOwner and v48.v49.cameraOwner ~= owner then return false end
+        if v48.gameplay then v48.gameplay.StopCamera() end
+        if v47.stopScene then v47.stopScene() end
+        if v48.v49.motion then v48.v49.motion.BeginCamera() end
+        ctx.StopFly()
+        v48.releaseInput()
+        v48.v49.cameraOwner = owner
+        return true
+    end
+    ctx.ReleaseCamera = function(owner)
+        if v48.v49.cameraOwner == owner then v48.v49.cameraOwner = nil end
+    end
+    ctx.TextInput = function(label, initial, onCommit)
+        info(label, 25)
+        local box = Instance.new("TextBox")
+        layoutOrder = layoutOrder + 1
+        box.LayoutOrder = layoutOrder
+        box.Size = UDim2.new(1, -7, 0, 36)
+        box.ClearTextOnFocus = false
+        box.MultiLine = false
+        box.Text = tostring(initial or "")
+        box.PlaceholderText = label
+        box.TextSize = 13
+        box.Font = Enum.Font.Gotham
+        box.TextColor3 = Color3.new(1, 1, 1)
+        box.ZIndex = 4
+        box.Parent = container
+        themePart(box, "BackgroundColor3", "button")
+        Instance.new("UICorner", box).CornerRadius = UDim.new(0, 7)
+        table.insert(connections, box.FocusLost:Connect(function()
+            if not active then return end
+            local value = tostring(box.Text):gsub("[%c]", " "):sub(1, 40)
+            box.Text = value
+            if onCommit then
+                local ok, err = pcall(onCommit, value, box)
+                if not ok then record("V4.9 text input: " .. tostring(err), true) end
+            end
+        end))
+        v44.registerControl(label, box, container)
+        return box
+    end
+
+-- BEGIN V49 aim_extension.lua
+v48.v49.aim = (
+-- V4.9 target selection and assistance options. Standard Lua syntax.
+-- Client-only observations; no damage, bullet, inventory, or server modifications.
+function(ctx)
+    local api = {}
+    local Players, UIS, RunService = ctx.Players, ctx.UIS, ctx.RunService
+    local me, settings, clamp = ctx.Player, ctx.Settings, ctx.Clamp
+    local alive, focused = true, true
+    local connections, ignored, controls = {}, {}, {}
+    local retained, trigger, refresh = nil, nil, nil
+    local elapsedUI = 0
+    local defaults = {
+        V49AimMode = "Toggle", V49AimBinding = "MouseButton2",
+        V49TargetPriority = "Crosshair", V49TargetMaxDistance = 0,
+        V49StickyAim = false, V49StickyGrace = 200, V49StickyFOV = 125,
+        V49Prediction = false, V49PredictionMs = 100,
+        V49PredictionMaxLead = 12, V49PredictVertical = false,
+        V49TriggerConfirm = false, V49TriggerConfirmMs = 120
+    }
+    for key, value in pairs(defaults) do if settings[key] == nil then settings[key] = value end end
+    local bindings = {
+        {label = "Right mouse", name = "MouseButton2", mouse = true},
+        {label = "Left mouse", name = "MouseButton1", mouse = true},
+        {label = "Right Alt", name = "RightAlt"},
+        {label = "Right Control", name = "RightControl"},
+        {label = "F6", name = "F6"}
+    }
+
+    local function enabled()
+        return alive and ctx.Active() and ctx.Enabled()
+    end
+
+    local function number(value, fallback, low, high)
+        if type(value) ~= "number" or value ~= value or math.abs(value) == math.huge then value = fallback end
+        return clamp(value, low, high)
+    end
+
+    local function uid(player)
+        return player and type(player.UserId) == "number" and player.UserId or nil
+    end
+
+    local function notice(message)
+        ctx.Record("V4.9 aim: " .. message)
+        if ctx.Notify then ctx.Notify(message) end
+    end
+
+    function api.IsIgnored(player)
+        local id = uid(player)
+        return id ~= nil and ignored[id] ~= nil
+    end
+
+    function api.ResetTrigger()
+        trigger = nil
+    end
+
+    function api.Stop()
+        retained = nil
+        api.ResetTrigger()
+        if refresh then refresh() end
+    end
+
+    function api.Destroy()
+        if not alive then return end
+        api.Stop()
+        alive = false
+        for _, connection in ipairs(connections) do pcall(function() connection:Disconnect() end) end
+        connections, ignored = {}, {}
+    end
+
+    -- Register before constructing controls: initialization failures can still release events.
+    if ctx.RegisterCleanup then ctx.RegisterCleanup(api.Destroy) end
+
+    local function connect(signal, callback)
+        local connection = signal:Connect(function(...)
+            if not alive or not ctx.Active() then return end
+            local ok, err = pcall(callback, ...)
+            if not ok then api.Stop(); ctx.Record("V4.9 aim: " .. tostring(err), true) end
+        end)
+        connections[#connections + 1] = connection
+        ctx.Track(connection)
+        return connection
+    end
+
+    local function bindingInfo(name)
+        for _, item in ipairs(bindings) do if item.name == name then return item end end
+        return bindings[1]
+    end
+
+    local function bindingConflict(item)
+        if item.mouse then return false end
+        return item.name == settings.MenuKey or item.name == settings.ManualKey or item.name == settings.CloseKey
+    end
+
+    function api.CanAim()
+        if not enabled() or not focused or (ctx.WindowFocused and not ctx.WindowFocused())
+            or UIS:GetFocusedTextBox() or (ctx.CameraBusy and ctx.CameraBusy()) then
+            retained = nil
+            return false
+        end
+        if settings.V49AimMode ~= "Hold" then return true end
+        local item = bindingInfo(settings.V49AimBinding)
+        if bindingConflict(item) then return false end
+        if item.mouse then
+            -- Root can identify its own dispatched presses, not arbitrary OS input origins.
+            if ctx.SyntheticMouseActive and ctx.SyntheticMouseActive(item.name) then return false end
+            return UIS:IsMouseButtonPressed(Enum.UserInputType[item.name])
+        end
+        return UIS:IsKeyDown(Enum.KeyCode[item.name])
+    end
+
+    local function sameTeam(player)
+        return not me.Neutral and not player.Neutral and me.Team ~= nil and me.Team == player.Team
+    end
+
+    local function live(player)
+        if not player or player == me or player.Parent ~= Players or api.IsIgnored(player) then return nil end
+        local character = player.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        if not character or not character.Parent or not humanoid or humanoid.Health <= 0 then return nil end
+        local extras = ctx.GetExtras and ctx.GetExtras()
+        local part = extras and extras.AimPart(player) or character:FindFirstChild("Head")
+        if not part or not part:IsA("BasePart") or not part:IsDescendantOf(character) then return nil end
+        if settings.TeamCheck and sameTeam(player) then return nil end
+        return character, humanoid, part, extras
+    end
+
+    local function candidate(player, screenMultiplier, useFOV)
+        local character, humanoid, part, extras = live(player)
+        if not character then return nil, "invalid" end
+        local camera = workspace.CurrentCamera
+        if not camera then return nil, "camera" end
+        local localRoot = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+        local from = localRoot and localRoot:IsA("BasePart") and localRoot.Position or camera.CFrame.Position
+        local distance = (part.Position - from).Magnitude
+        local maximum = number(settings.V49TargetMaxDistance, 0, 0, 10000)
+        if maximum > 0 and distance > maximum then return nil, "range" end
+        local point, onScreen = camera:WorldToViewportPoint(part.Position)
+        local screenDistance = (Vector2.new(point.X, point.Y) - camera.ViewportSize / 2).Magnitude
+        if useFOV then
+            local radius = number(settings.FOV, 500, 1, 2000) * (screenMultiplier or 1)
+            if not onScreen or point.Z <= 0 or screenDistance > radius then return nil, "fov" end
+        end
+        local record = {player = player, character = character, part = part,
+            distance = distance, screenDistance = screenDistance, health = humanoid.Health}
+        if extras and not extras.AllowsTarget(player, part) then return record, "blocked" end
+        return record
+    end
+
+    local function score(record)
+        if settings.V49TargetPriority == "Distance" then return record.distance end
+        if settings.V49TargetPriority == "Health" then return record.health end
+        return record.screenDistance
+    end
+
+    function api.GetTarget()
+        if not enabled() then retained = nil; return nil end
+        if settings.TargetLock then
+            retained = nil
+            local selected = ctx.GetSelectedTarget and ctx.GetSelectedTarget()
+            local record, reason = candidate(selected, 1, false)
+            return record and not reason and selected or nil
+        end
+        if not settings.V49StickyAim then retained = nil end
+        if retained then
+            local multiplier = number(settings.V49StickyFOV, 125, 100, 200) / 100
+            local record, reason = candidate(retained.player, multiplier, true)
+            if record and record.character == retained.character then
+                if not reason then retained.lostAt = nil; return retained.player end
+                if reason == "blocked" then
+                    local now = os.clock()
+                    retained.lostAt = retained.lostAt or now
+                    local grace = number(settings.V49StickyGrace, 200, 0, 1500) / 1000
+                    -- Keep ownership during short occlusion, but never return a blocked target.
+                    if now - retained.lostAt < grace then return nil end
+                end
+            end
+            retained = nil
+        end
+        local best, bestScore
+        for _, player in ipairs(Players:GetPlayers()) do
+            local record, reason = candidate(player, 1, true)
+            if record and not reason then
+                local value = score(record)
+                local better = not best or value < bestScore
+                if best and math.abs(value - bestScore) < 0.000001 then
+                    better = record.screenDistance < best.screenDistance
+                        or (record.screenDistance == best.screenDistance and (uid(player) or 0) < (uid(best.player) or 0))
+                end
+                if better then best, bestScore = record, value end
+            end
+        end
+        if not best then return nil end
+        if settings.V49StickyAim then retained = {player = best.player, character = best.character} end
+        return best.player
+    end
+
+    local function finiteVector(value)
+        return typeof(value) == "Vector3"
+            and value.X == value.X and value.Y == value.Y and value.Z == value.Z
+            and math.abs(value.X) < math.huge and math.abs(value.Y) < math.huge and math.abs(value.Z) < math.huge
+    end
+
+    function api.AimPosition(player, part)
+        if not part or not part:IsA("BasePart") then return nil end
+        local position = part.Position
+        if not enabled() or not settings.V49Prediction or not finiteVector(position) then return position end
+        local character = player and player.Character
+        if not character or not part:IsDescendantOf(character) then return position end
+        local root = character:FindFirstChild("HumanoidRootPart")
+        local source = root and root:IsA("BasePart") and root or part
+        local velocity = source.AssemblyLinearVelocity
+        if not finiteVector(velocity) then return position end
+        if not settings.V49PredictVertical then velocity = Vector3.new(velocity.X, 0, velocity.Z) end
+        local lead = velocity * (number(settings.V49PredictionMs, 100, 0, 250) / 1000)
+        local maximum = number(settings.V49PredictionMaxLead, 12, 0, 40)
+        if lead.Magnitude > maximum then lead = maximum > 0 and lead.Unit * maximum or Vector3.zero end
+        local predicted = position + lead
+        if settings.WallCheck and lead.Magnitude > 0 then
+            local camera = workspace.CurrentCamera
+            if not camera then return position end
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Exclude
+            local excluded = {character, camera}
+            if me.Character then excluded[#excluded + 1] = me.Character end
+            params.FilterDescendantsInstances = excluded
+            params.IgnoreWater = true
+            if workspace:Raycast(camera.CFrame.Position, predicted - camera.CFrame.Position, params) then return position end
+        end
+        return predicted
+    end
+
+    function api.TriggerCandidate(player, part, dt)
+        if not enabled() or not focused or (ctx.WindowFocused and not ctx.WindowFocused())
+            or (ctx.InputAllowed and not ctx.InputAllowed()) then api.ResetTrigger(); return false end
+        local character = live(player)
+        if not character or not part or not part:IsA("BasePart") or not part:IsDescendantOf(character) then
+            api.ResetTrigger(); return false
+        end
+        if not settings.V49TriggerConfirm then api.ResetTrigger(); return true end
+        local delay = number(settings.V49TriggerConfirmMs, 120, 0, 1000) / 1000
+        local now = os.clock()
+        local delta = number(dt, 0, 0, 0.1)
+        if not trigger or trigger.player ~= player or trigger.character ~= character
+            or trigger.delay ~= delay or now - trigger.lastAt > 0.25 then
+            trigger = {player = player, character = character, delay = delay, duration = 0, lastAt = now}
+        else
+            trigger.duration = trigger.duration + delta
+            trigger.lastAt = now
+        end
+        return trigger.duration + 0.000001 >= delay
+    end
+
+    local function addToggle(key, label)
+        controls[key] = ctx.Button(label, function()
+            settings[key] = not settings[key]
+            retained = nil
+            api.ResetTrigger()
+            refresh()
+        end)
+    end
+
+    local ignoreLabel, trackedLabel
+    refresh = function()
+        if not alive then return end
+        if controls.mode then controls.mode.Text = "AIM ACTIVATION: " .. (settings.V49AimMode == "Hold" and "HOLD" or "TOGGLE") end
+        if controls.binding then
+            local item = bindingInfo(settings.V49AimBinding)
+            controls.binding.Text = "AIM HOLD KEY: " .. item.label .. (bindingConflict(item) and " (CONFLICT)" or "")
+        end
+        if controls.priority then controls.priority.Text = "AUTO TARGET PRIORITY: " .. tostring(settings.V49TargetPriority) end
+        for key, label in pairs({V49StickyAim = "STABLE AUTO TARGET", V49Prediction = "MOTION PREDICTION",
+            V49PredictVertical = "INCLUDE VERTICAL PREDICTION", V49TriggerConfirm = "TRIGGER CONFIRMATION"}) do
+            if controls[key] then controls[key].Text = label .. (settings[key] and " : ON" or " : OFF") end
+        end
+        if ignoreLabel then
+            local names = {}
+            for id, item in pairs(ignored) do names[#names + 1] = item.name .. " (" .. tostring(id) .. ")" end
+            table.sort(names)
+            local total = #names
+            while #names > 6 do table.remove(names) end
+            ignoreLabel.Text = total == 0 and "IGNORED: none" or ("IGNORED: " .. total .. "\n" .. table.concat(names, ", ") .. (total > 6 and " ..." or ""))
+        end
+        if trackedLabel then trackedLabel.Text = "AUTO RETAINED: " .. (retained and retained.player.Name or "NONE") end
+    end
+
+    ctx.SetPage("Main")
+    ctx.Info("V4.9 AIM / TARGET CONTROL", 28)
+    controls.mode = ctx.Button("AIM ACTIVATION", function()
+        settings.V49AimMode = settings.V49AimMode == "Hold" and "Toggle" or "Hold"
+        retained = nil; refresh()
+    end)
+    controls.binding = ctx.Dropdown("AIM HOLD KEY", function()
+        local options = {}
+        for _, item in ipairs(bindings) do options[#options + 1] = {label = item.label, name = item.name} end
+        return options
+    end, function(option)
+        local item = bindingInfo(option.name)
+        if bindingConflict(item) then notice("Esa tecla ya controla Menu, Ragebot manual o Close."); return end
+        settings.V49AimBinding = item.name; retained = nil; refresh()
+    end)
+    ctx.Info("Hold limita Aimbot y Aimbot V2 a la tecla elegida. No cambia la tecla de Ragebot ni activa los aimbots por si mismo.", 64)
+    controls.priority = ctx.Dropdown("AUTO TARGET PRIORITY", function()
+        return {{label = "Closest to crosshair", value = "Crosshair"}, {label = "Closest to character", value = "Distance"}, {label = "Lowest published health", value = "Health"}}
+    end, function(option) settings.V49TargetPriority = option.value; retained = nil; refresh() end)
+    ctx.Slider("V49TargetMaxDistance", "Aim max distance (0 = unlimited)", 0, 10000, 50, " studs")
+    addToggle("V49StickyAim", "STABLE AUTO TARGET")
+    ctx.Slider("V49StickyGrace", "Visibility loss grace", 0, 1500, 50, " ms")
+    ctx.Slider("V49StickyFOV", "Retention FOV relative to normal FOV", 100, 200, 5, "%")
+    trackedLabel = ctx.Info("AUTO RETAINED: NONE", 30)
+    ctx.Info("Retains AUTO candidates until they die, leave range/FOV, become ignored or remain blocked beyond grace. Wall Check pauses aim immediately during obstruction. Manual TargetLock keeps its original selector.", 96)
+    ctx.Dropdown("ADD IGNORED PLAYER", function()
+        local choices = {}
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= me and not api.IsIgnored(player) then choices[#choices + 1] = {label = player.DisplayName .. " (@" .. player.Name .. ")", player = player} end
+        end
+        table.sort(choices, function(a, b) return a.label < b.label end)
+        if #choices == 0 then choices[1] = {label = "No available players"} end
+        return choices
+    end, function(option)
+        local player = option.player
+        if not player or player == me or player.Parent ~= Players or not uid(player) then return end
+        ignored[uid(player)] = {name = player.Name}
+        if retained and retained.player == player then retained = nil end
+        api.ResetTrigger(); refresh()
+    end)
+    ctx.Dropdown("REMOVE IGNORED PLAYER", function()
+        local choices = {}
+        for id, item in pairs(ignored) do choices[#choices + 1] = {label = item.name .. " (" .. tostring(id) .. ")", id = id} end
+        table.sort(choices, function(a, b) return a.label < b.label end)
+        if #choices == 0 then choices[1] = {label = "Ignore list is empty"} end
+        return choices
+    end, function(option) if option.id then ignored[option.id] = nil; refresh() end end)
+    ctx.Button("CLEAR IGNORED PLAYERS", function() ignored = {}; retained = nil; api.ResetTrigger(); refresh() end)
+    ignoreLabel = ctx.Info("IGNORED: none", 82)
+    ctx.Info("Ignore list affects aim/trigger only, is kept by UserId for this session, and does not change either player selector or Ragebot's target.", 66)
+    addToggle("V49Prediction", "MOTION PREDICTION")
+    ctx.Slider("V49PredictionMs", "Prediction lead", 0, 250, 10, " ms")
+    ctx.Slider("V49PredictionMaxLead", "Maximum predicted displacement", 0, 40, 1, " studs")
+    addToggle("V49PredictVertical", "INCLUDE VERTICAL PREDICTION")
+    ctx.Info("Estimated camera aim point from observed velocity. It is not exact ballistic compensation and does not guarantee hits; disable it if it worsens aim.", 70)
+    addToggle("V49TriggerConfirm", "TRIGGER CONFIRMATION")
+    ctx.Slider("V49TriggerConfirmMs", "Required continuous target time", 0, 1000, 20, " ms")
+    ctx.Info("The confirmation timer restarts when the target changes or leaves the crosshair, while typing, with the menu open, or when input is suspended. The existing trigger interval still controls repeated requests.", 88)
+
+    connect(Players.PlayerRemoving, function(player)
+        if retained and retained.player == player then retained = nil end
+        if trigger and trigger.player == player then api.ResetTrigger() end
+        refresh()
+    end)
+    connect(me.CharacterRemoving, api.Stop)
+    connect(UIS.WindowFocusReleased, function() focused = false; api.Stop() end)
+    connect(UIS.WindowFocused, function() focused = true end)
+    connect(RunService.Heartbeat, function(dt)
+        if not enabled() then retained = nil; api.ResetTrigger() end
+        elapsedUI = elapsedUI + dt
+        if elapsedUI >= 0.25 then elapsedUI = 0; refresh() end
+    end)
+    if ctx.AddRefresher then ctx.AddRefresher(refresh) end
+    refresh()
+    return api
+end
+
+)(ctx)
+-- END V49 aim_extension.lua
+
+-- BEGIN V49 motion_extension.lua
+v48.v49.motion = (
+-- V4.9 client movement additions. No server remotes or second flight actuator.
+function(ctx)
+    local api = {}
+    local UIS, RunService, player = ctx.UIS, ctx.RunService, ctx.Player
+    local settings, clamp = ctx.Settings, ctx.Clamp
+    local alive = true
+    local connections, controls = {}, {}
+    local flags = {BunnyHop=false, Crouch=false, AutoSprint=false, ClickTP=false, PeekReturn=false, FlySmooth=false}
+    local defaults = {
+        V49CrouchSpeed=8, V49CrouchDrop=1, V49AutoSprintSpeed=26,
+        V49SprintForwardOnly=false, V49FlyVerticalSpeed=60,
+        V49FlyAcceleration=300, V49FlyDeceleration=500
+    }
+    for key,value in pairs(defaults) do if settings[key]==nil then settings[key]=value end end
+    local held = {jump=false, crouch=false, peek=false}
+    local speedEntry, hipEntry, offsetEntry
+    local bunnyGroundLatch, bunnyLastJump = false, -10
+    local generation, peek = 0, nil
+    local waypoints, waypointSlot, waypointName = {}, 1, "Punto 1"
+    local previousPosition, teleportAt = nil, -10
+    local flyRoot, flyValue = nil, Vector3.zero
+    local status, slotControl, pointNameInput, slotLabel
+    local refresh, restorePosture, cancelTransient
+    local localFocused = true
+
+    local function finite(value)
+        return type(value)=="number" and value==value and math.abs(value)<math.huge
+    end
+
+    local function finiteVector(value)
+        return typeof(value)=="Vector3" and finite(value.X) and finite(value.Y) and finite(value.Z)
+    end
+
+    local function finiteFrame(value)
+        if typeof(value)~="CFrame" then return false end
+        local values={value:GetComponents()}
+        for _,number in ipairs(values) do if not finite(number) then return false end end
+        local position=value.Position
+        return math.abs(position.X)<10000000 and math.abs(position.Y)<10000000 and math.abs(position.Z)<10000000
+    end
+
+    local function enabled()
+        return alive and ctx.Active() and ctx.Enabled()
+    end
+
+    local function focused()
+        return localFocused and (not ctx.WindowFocused or ctx.WindowFocused())
+    end
+
+    local function inputAvailable()
+        return enabled() and focused() and not UIS:GetFocusedTextBox()
+            and not (ctx.MenuOpen and ctx.MenuOpen()) and not (ctx.CameraBusy and ctx.CameraBusy())
+    end
+
+    local function characterParts()
+        local character=player.Character
+        local humanoid=character and character:FindFirstChildOfClass("Humanoid")
+        local root=character and character:FindFirstChild("HumanoidRootPart")
+        if not character or not character.Parent or not humanoid or humanoid.Health<=0
+            or not root or not root:IsA("BasePart") or root.Anchored or humanoid.Sit then return nil end
+        return character,humanoid,root
+    end
+
+    local function motionAvailable()
+        return inputAvailable() and not settings.Fly
+    end
+
+    local function notice(message, isError)
+        if status and status.Parent then status.Text=tostring(message) end
+        ctx.Record("V4.9 movimiento: "..tostring(message),isError)
+        if ctx.Notify then ctx.Notify(tostring(message)) end
+    end
+
+    local function allowedButton()
+        if not enabled() then notice("Desactiva SAFE MODE y TEST MODE primero."); return false end
+        if ctx.CameraBusy and ctx.CameraBusy() then notice("Restaura la camara antes de mover el personaje."); return false end
+        return true
+    end
+
+    local function reserved(key)
+        local name=key and key.Name
+        return name and (name==settings.MenuKey or name==settings.ManualKey or name==settings.CloseKey)
+    end
+
+    local function restoreEntry(entry)
+        if not entry then return end
+        pcall(function()
+            if entry.object.Parent and entry.object[entry.property]==entry.last then
+                entry.object[entry.property]=entry.original
+            end
+        end)
+    end
+
+    local function writeOwned(entry, object, property, value)
+        if entry and (entry.object~=object or entry.property~=property) then restoreEntry(entry);entry=nil end
+        if not entry then entry={object=object,property=property,original=object[property]}
+        elseif object[property]~=entry.last then entry.original=object[property] end
+        if object[property]~=value then object[property]=value end
+        entry.last=object[property]
+        return entry
+    end
+
+    restorePosture=function()
+        restoreEntry(speedEntry);restoreEntry(hipEntry);restoreEntry(offsetEntry)
+        speedEntry,hipEntry,offsetEntry=nil,nil,nil
+    end
+
+    function api.ResetFly()
+        flyRoot,flyValue=nil,Vector3.zero
+    end
+
+    cancelTransient=function()
+        peek=nil
+        held.jump,held.crouch,held.peek=false,false,false
+        bunnyGroundLatch=false
+        restorePosture()
+        api.ResetFly()
+    end
+
+    -- This closure is registered before UI creation for partial-initialization rollback.
+    local function teardown()
+        if not alive then return end
+        cancelTransient()
+        alive=false
+        for _,connection in ipairs(connections) do pcall(function() connection:Disconnect() end) end
+        connections={}
+    end
+    if ctx.RegisterCleanup then ctx.RegisterCleanup(teardown) end
+
+    local function connect(signal, callback)
+        local connection=signal:Connect(function(...)
+            if not alive or not ctx.Active() then return end
+            local ok,err=pcall(callback,...)
+            if not ok then
+                cancelTransient()
+                for key in pairs(flags) do flags[key]=false end
+                if refresh then refresh() end
+                notice("Funciones nuevas de movimiento pausadas: "..tostring(err),true)
+            end
+        end)
+        connections[#connections+1]=connection
+        ctx.Track(connection)
+        return connection
+    end
+
+    local function disableLegacy(key)
+        if ctx.SetLegacyMovement then ctx.SetLegacyMovement(key,false) end
+    end
+
+    local function toggleFlag(key)
+        if not flags[key] and not allowedButton() then return end
+        flags[key]=not flags[key]
+        if flags[key] then
+            if key=="BunnyHop" then disableLegacy("DoubleJump");disableLegacy("InfiniteJumps")
+            elseif key=="Crouch" then disableLegacy("Sprint");disableLegacy("Slide")
+            elseif key=="AutoSprint" then disableLegacy("Sprint") end
+        end
+        if key=="Crouch" or key=="AutoSprint" then restorePosture() end
+        if key=="BunnyHop" then held.jump=false;bunnyGroundLatch=false end
+        if key=="PeekReturn" then peek=nil;held.peek=false end
+        if key=="FlySmooth" then api.ResetFly() end
+        refresh()
+    end
+
+    function api.OnLegacyMovement(key, value)
+        if not value then return end
+        if key=="DoubleJump" or key=="InfiniteJumps" then
+            flags.BunnyHop=false;held.jump=false;bunnyGroundLatch=false
+        elseif key=="Sprint" or key=="Slide" then
+            flags.Crouch,flags.AutoSprint=false,false
+            held.crouch=false
+            restorePosture()
+        elseif key=="Fly" then cancelTransient() end
+        if refresh then refresh() end
+    end
+
+    function api.BlockLegacyJump()
+        return flags.BunnyHop and alive
+    end
+
+    function api.BlockLegacyMovement(key)
+        return flags.Crouch and held.crouch and (key=="Slide" or key=="Sprint")
+    end
+
+    function api.CancelTransient()
+        cancelTransient()
+    end
+
+    function api.BeginCamera()
+        cancelTransient()
+    end
+
+    local function bodyBox(character, root)
+        local ok,frame,size=pcall(function() return character:GetBoundingBox() end)
+        if not ok or not finiteFrame(frame) or not finiteVector(size) or size.X<=0 or size.Y<=0 or size.Z<=0 then
+            return nil,"No se puede comprobar el espacio del personaje."
+        end
+        -- Accessories can enlarge the box. A conservative query is preferable to clipping.
+        return {relative=root.CFrame:ToObjectSpace(frame),size=size,
+            feetOffset=root.Position.Y-(frame.Position.Y-size.Y/2)}
+    end
+
+    local function clearance(character, root, goal)
+        local box,reason=bodyBox(character,root)
+        if not box then return false,reason end
+        local size=Vector3.new(math.max(0.5,box.size.X-0.15),math.max(0.5,box.size.Y-0.15),math.max(0.5,box.size.Z-0.15))
+        local params=OverlapParams.new()
+        params.FilterType=Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances={character}
+        params.RespectCanCollide=true
+        params.MaxParts=100
+        local ok,parts=pcall(function() return workspace:GetPartBoundsInBox(goal*box.relative,size,params) end)
+        if not ok or type(parts)~="table" then return false,"La consulta de espacio no esta disponible." end
+        for _,part in ipairs(parts) do
+            if part:IsA("BasePart") and part.CanCollide and not part:IsDescendantOf(character) then
+                return false,"Destino ocupado por una superficie con colision."
+            end
+        end
+        return true
+    end
+
+    local function teleport(goal, description, expectedCharacter, rememberPrevious)
+        if not allowedButton() then return false end
+        local character,_,root=characterParts()
+        if not root or (expectedCharacter and character~=expectedCharacter) then notice("El personaje cambio o no esta disponible.");return false end
+        if not finiteFrame(goal) then notice("La posicion no es valida.");return false end
+        if os.clock()-teleportAt<0.4 then notice("Espera un instante antes de otro traslado.");return false end
+        local clear,reason=clearance(character,root,goal)
+        if not clear then notice(reason);return false end
+        local old=root.CFrame
+        if ctx.StopFly then ctx.StopFly() end
+        restorePosture()
+        peek=nil;held.peek=false
+        local ok,err=pcall(function()
+            root.CFrame=goal
+            root.AssemblyLinearVelocity=Vector3.zero
+            root.AssemblyAngularVelocity=Vector3.zero
+        end)
+        if not ok then notice("No se pudo aplicar la posicion: "..tostring(err),true);return false end
+        teleportAt=os.clock()
+        if rememberPrevious~=false then previousPosition={cf=old,placeId=game.PlaceId} end
+        notice(description..": posicion solicitada al cliente; el servidor puede corregirla.")
+        if refresh then refresh() end
+        return true
+    end
+
+    local function cleanName(value)
+        local name=tostring(value or ""):gsub("[%c]"," "):match("^%s*(.-)%s*$") or ""
+        name=name:sub(1,28)
+        return name~="" and name or ("Punto "..tostring(waypointSlot))
+    end
+
+    local function saveWaypoint()
+        if not allowedButton() then return end
+        local _,_,root=characterParts()
+        if not root or not finiteFrame(root.CFrame) then notice("Espera a que tu personaje este disponible.");return end
+        if pointNameInput then waypointName=cleanName(pointNameInput.Text) else waypointName=cleanName(waypointName) end
+        waypoints[waypointSlot]={name=waypointName,cf=root.CFrame,placeId=game.PlaceId}
+        notice("Punto "..waypointSlot.." guardado: "..waypointName)
+        refresh()
+    end
+
+    local function goWaypoint()
+        local point=waypoints[waypointSlot]
+        if not point then notice("Este espacio de punto esta vacio.");return end
+        if point.placeId~=game.PlaceId then notice("El punto pertenece a otro lugar.");return end
+        teleport(point.cf,"Ir a "..point.name)
+    end
+
+    local function returnPrevious()
+        local point=previousPosition
+        if not point or point.placeId~=game.PlaceId then notice("No hay una posicion anterior de este lugar.");return end
+        teleport(point.cf,"Volver a la posicion anterior")
+    end
+
+    local function pointUnderMouse()
+        if not flags.ClickTP or not motionAvailable() then return end
+        local character,humanoid,root=characterParts()
+        local camera=workspace.CurrentCamera
+        if not root or not camera then return end
+        local mouse=UIS:GetMouseLocation()
+        local ray=camera:ScreenPointToRay(mouse.X,mouse.Y)
+        local params=RaycastParams.new()
+        params.FilterType=Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances={character,camera}
+        params.IgnoreWater=true
+        params.RespectCanCollide=true
+        local hit=workspace:Raycast(ray.Origin,ray.Direction*2000,params)
+        if not hit or not finiteVector(hit.Position) or not finiteVector(hit.Normal) then notice("No hay una superficie cargada bajo el cursor.");return end
+        if hit.Normal.Y<0.5 then notice("Elige una superficie suficientemente horizontal.");return end
+        local box,reason=bodyBox(character,root)
+        if not box then notice(reason);return end
+        local height=math.max(root.Size.Y/2+math.max(0,humanoid.HipHeight),box.feetOffset)+0.2
+        local position=hit.Position+Vector3.new(0,height,0)
+        local goal=CFrame.new(position)*(root.CFrame-root.Position)
+        teleport(goal,"Punto indicado")
+    end
+
+    local function startPeek()
+        if not flags.PeekReturn or not motionAvailable() then return end
+        local character,_,root=characterParts()
+        if not root then return end
+        held.peek=true
+        peek={character=character,root=root,cf=root.CFrame,generation=generation}
+        if status then status.Text="PEEK RETURN: origen guardado; suelta LeftAlt para solicitar volver." end
+    end
+
+    local function finishPeek()
+        local saved=peek
+        peek=nil;held.peek=false
+        if not saved or not flags.PeekReturn or not motionAvailable() then return end
+        local character,_,root=characterParts()
+        if saved.generation~=generation or saved.character~=character or saved.root~=root then return end
+        teleport(saved.cf,"Peek Return",saved.character)
+    end
+
+    function api.TransformFly(direction, dt, root)
+        if not alive or not enabled() or not finiteVector(direction) then api.ResetFly();return Vector3.zero end
+        local flySpeed=clamp(tonumber(settings.FlySpeed) or 80,0,500)
+        if not flags.FlySmooth then
+            api.ResetFly()
+            return direction.Magnitude>0.001 and direction.Unit*flySpeed or Vector3.zero
+        end
+        if not inputAvailable() then api.ResetFly();return Vector3.zero end
+        if UIS:IsKeyDown(Enum.KeyCode.F) and not reserved(Enum.KeyCode.F) then
+            flyRoot,flyValue=root,Vector3.zero
+            return Vector3.zero
+        end
+        if root~=flyRoot then
+            flyRoot=root
+            local initial=root and root.AssemblyLinearVelocity
+            flyValue=finiteVector(initial) and initial or Vector3.zero
+            if flyValue.Magnitude>500 then flyValue=flyValue.Unit*500 end
+        end
+        local desired=Vector3.zero
+        if direction.Magnitude>0.001 then
+            local unit=direction.Unit
+            local vertical=clamp(tonumber(settings.V49FlyVerticalSpeed) or 60,5,300)
+            desired=Vector3.new(unit.X*flySpeed,unit.Y*vertical,unit.Z*flySpeed)
+        end
+        local delta=desired-flyValue
+        local rate=desired.Magnitude<flyValue.Magnitude and settings.V49FlyDeceleration or settings.V49FlyAcceleration
+        rate=clamp(tonumber(rate) or 300,25,2000)
+        local time=finite(dt) and clamp(dt,0,0.1) or 0
+        local step=rate*time
+        if delta.Magnitude<=step then flyValue=desired
+        elseif delta.Magnitude>0 then flyValue=flyValue+delta.Unit*step end
+        return flyValue
+    end
+
+    refresh=function()
+        for key,entry in pairs(controls) do
+            if flags[key]~=nil then entry.button.Text=entry.label..(flags[key] and " : ON" or " : OFF") end
+        end
+        if controls.ForwardOnly then controls.ForwardOnly.Text="AUTO SPRINT FORWARD ONLY: "..(settings.V49SprintForwardOnly and "ON" or "OFF") end
+        local point=waypoints[waypointSlot]
+        if slotControl then slotControl.Text="WAYPOINT SLOT "..waypointSlot..": "..(point and point.name or "EMPTY") end
+        if slotLabel then
+            local out={}
+            for index=1,5 do out[#out+1]=tostring(index)..". "..(waypoints[index] and waypoints[index].name or "vacio") end
+            slotLabel.Text=table.concat(out,"\n")
+        end
+    end
+
+    local function toggleControl(key,label)
+        local button=ctx.Button(label.." : OFF",function() toggleFlag(key) end)
+        controls[key]={button=button,label=label}
+    end
+
+    ctx.SetPage("Main")
+    ctx.Info("V4.9 MOVEMENT",28)
+    status=ctx.Info("Mantener Space: Bunny Hop | LeftControl: crouch | LeftAlt: Peek Return | T: destino bajo el cursor | F: freno de Fly mejorado.",88)
+    toggleControl("BunnyHop","BUNNY HOP [hold Space]")
+    ctx.Info("Salta al aterrizar mientras mantienes Space. Activarlo desactiva los saltos extra V4.8; activar de nuevo esos saltos desactiva Bunny Hop.",76)
+    toggleControl("Crouch","CROUCH [hold LeftControl]")
+    ctx.Slider("V49CrouchSpeed","Crouch speed",2,16,1," studs/s")
+    ctx.Slider("V49CrouchDrop","Crouch posture drop",0.25,2,0.25," studs")
+    ctx.Info("Postura y velocidad locales. No se garantiza una hitbox menor reconocida por el servidor. Sprint/Slide antiguos se desactivan al activar crouch.",78)
+    toggleControl("AutoSprint","CONTEXTUAL AUTO SPRINT")
+    ctx.Slider("V49AutoSprintSpeed","Auto sprint speed",16,50,1," studs/s")
+    controls.ForwardOnly=ctx.Button("AUTO SPRINT FORWARD ONLY: OFF",function()
+        settings.V49SprintForwardOnly=not settings.V49SprintForwardOnly
+        refresh()
+    end)
+    ctx.Info("Recupera la velocidad previa al parar. Crouch tiene prioridad sobre Auto Sprint mientras mantienes LeftControl.",65)
+    toggleControl("FlySmooth","SMOOTH FLY (uses original Fly)")
+    ctx.Slider("V49FlyVerticalSpeed","Fly vertical speed",5,300,5," studs/s")
+    ctx.Slider("V49FlyAcceleration","Fly acceleration",25,1000,25," studs/s2")
+    ctx.Slider("V49FlyDeceleration","Fly deceleration",25,1500,25," studs/s2")
+    ctx.Info("Activa tambien Fly en los controles originales. F detiene el impulso del controlador; no se crea un segundo motor de vuelo.",70)
+    ctx.Info("WAYPOINTS / LOCAL POSITION REQUESTS",30)
+    slotControl=ctx.Dropdown("WAYPOINT SLOT 1: EMPTY",function()
+        local choices={}
+        for index=1,5 do choices[#choices+1]={label=tostring(index)..". "..(waypoints[index] and waypoints[index].name or "EMPTY"),slot=index} end
+        return choices
+    end,function(choice)
+        waypointSlot=clamp(math.floor(tonumber(choice.slot) or 1),1,5)
+        waypointName=waypoints[waypointSlot] and waypoints[waypointSlot].name or ("Punto "..waypointSlot)
+        if pointNameInput then pointNameInput.Text=waypointName end
+        refresh()
+    end)
+    if ctx.TextInput then
+        pointNameInput=ctx.TextInput("Waypoint name",waypointName,function(value) waypointName=cleanName(value) end)
+    end
+    ctx.Button("SAVE WAYPOINT",saveWaypoint)
+    ctx.Button("GO TO WAYPOINT",goWaypoint)
+    ctx.Button("DELETE WAYPOINT",function()
+        waypoints[waypointSlot]=nil
+        waypointName="Punto "..waypointSlot
+        if pointNameInput then pointNameInput.Text=waypointName end
+        refresh()
+    end)
+    ctx.Button("RETURN TO PREVIOUS POSITION",returnPrevious)
+    slotLabel=ctx.Info("",108)
+    toggleControl("ClickTP","POINT TELEPORT [T at mouse]")
+    toggleControl("PeekReturn","PEEK RETURN [hold LeftAlt]")
+    ctx.Info("Posiciones de esta sesion/lugar. Comprueba superficie y espacio antes de mover. El servidor puede corregir el traslado. Abrir menu, cambiar camara o personaje cancela Peek Return.",95)
+    ctx.Button("STOP V4.9 MOVEMENT",function() api.Stop() end)
+
+    function api.Stop()
+        for key in pairs(flags) do flags[key]=false end
+        generation=generation+1
+        cancelTransient()
+        refresh()
+    end
+
+    function api.Destroy()
+        if not alive then return end
+        api.Stop()
+        teardown()
+        waypoints,previousPosition={},nil
+    end
+
+    connect(UIS.InputBegan,function(input,processed)
+        if processed or not inputAvailable() or reserved(input.KeyCode) then return end
+        if input.KeyCode==Enum.KeyCode.Space and flags.BunnyHop then held.jump=true
+        elseif input.KeyCode==Enum.KeyCode.LeftControl and flags.Crouch then held.crouch=true
+        elseif input.KeyCode==Enum.KeyCode.LeftAlt and flags.PeekReturn then startPeek()
+        elseif input.KeyCode==Enum.KeyCode.T then pointUnderMouse() end
+    end)
+    connect(UIS.InputEnded,function(input)
+        if input.KeyCode==Enum.KeyCode.Space then held.jump=false;bunnyGroundLatch=false
+        elseif input.KeyCode==Enum.KeyCode.LeftControl then held.crouch=false;restorePosture()
+        elseif input.KeyCode==Enum.KeyCode.LeftAlt then finishPeek() end
+    end)
+    connect(UIS.WindowFocusReleased,function() localFocused=false;cancelTransient() end)
+    connect(UIS.WindowFocused,function() localFocused=true end)
+    connect(player.CharacterRemoving,function() generation=generation+1;cancelTransient() end)
+    connect(player.CharacterAdded,function() generation=generation+1;cancelTransient() end)
+    connect(RunService.Heartbeat,function()
+        if not inputAvailable() then cancelTransient();return end
+        if settings.Fly then
+            -- The original Fly owns velocity; do not reset its smoothing every Heartbeat.
+            peek=nil;held.jump,held.crouch,held.peek=false,false,false
+            bunnyGroundLatch=false
+            restorePosture()
+            return
+        end
+        local _,humanoid,root=characterParts()
+        if not root then cancelTransient();return end
+        local crouching=flags.Crouch and held.crouch and UIS:IsKeyDown(Enum.KeyCode.LeftControl)
+        local move=humanoid.MoveDirection
+        local sprinting=flags.AutoSprint and finiteVector(move) and move.Magnitude>0.05
+        if sprinting and settings.V49SprintForwardOnly then
+            local camera=workspace.CurrentCamera
+            local forward=camera and camera.CFrame.LookVector or root.CFrame.LookVector
+            forward=Vector3.new(forward.X,0,forward.Z)
+            sprinting=forward.Magnitude>0.001 and move.Unit:Dot(forward.Unit)>0.25
+        end
+        if crouching then
+            local originalHip=hipEntry and hipEntry.object==humanoid and hipEntry.original or humanoid.HipHeight
+            local drop=clamp(tonumber(settings.V49CrouchDrop) or 1,0.25,2)
+            hipEntry=writeOwned(hipEntry,humanoid,"HipHeight",math.max(0,originalHip-drop))
+            local originalOffset=offsetEntry and offsetEntry.object==humanoid and offsetEntry.original or humanoid.CameraOffset
+            if finiteVector(originalOffset) then
+                offsetEntry=writeOwned(offsetEntry,humanoid,"CameraOffset",originalOffset-Vector3.new(0,drop*0.5,0))
+            end
+            speedEntry=writeOwned(speedEntry,humanoid,"WalkSpeed",clamp(tonumber(settings.V49CrouchSpeed) or 8,2,16))
+        else
+            restoreEntry(hipEntry);restoreEntry(offsetEntry);hipEntry,offsetEntry=nil,nil
+            if sprinting then
+                speedEntry=writeOwned(speedEntry,humanoid,"WalkSpeed",clamp(tonumber(settings.V49AutoSprintSpeed) or 26,16,50))
+            else restoreEntry(speedEntry);speedEntry=nil end
+        end
+        local grounded=humanoid.FloorMaterial~=Enum.Material.Air
+        if not grounded then bunnyGroundLatch=false end
+        local jumpHeld=held.jump and UIS:IsKeyDown(Enum.KeyCode.Space)
+        if flags.BunnyHop and jumpHeld and grounded and not bunnyGroundLatch and not crouching
+            and os.clock()-bunnyLastJump>=0.15 then
+            bunnyGroundLatch=true;bunnyLastJump=os.clock()
+            humanoid.Jump=true
+            humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+        end
+    end)
+    if ctx.AddRefresher then ctx.AddRefresher(refresh) end
+    refresh()
+    return api
+end
+
+)(ctx)
+-- END V49 motion_extension.lua
+
+-- BEGIN V49 camera_extension.lua
+v48.v49.camera = (
+-- V4.9 camera additions: shoulder view and mouse-driven smooth Freecam.
+-- Standard Lua syntax. Uses client camera APIs; no network or executor hooks.
+function(ctx)
+    local api = {}
+    local UIS, RunService, player = ctx.UIS, ctx.RunService, ctx.Player
+    local settings, clamp = ctx.Settings, ctx.Clamp
+    local CAS = game:GetService("ContextActionService")
+    local alive, mode, state = true, "Normal", nil
+    local connections, controls, poses = {}, {}, {}
+    local selectedSlot, side = 1, 1
+    local position, velocity = Vector3.zero, Vector3.zero
+    local yaw, pitch = 0, 0
+    local mouseHeld, mouseDelta = false, Vector2.zero
+    local inputState = nil
+    local windowFocused = true
+    local owner = {}
+    local bindName = "PrivateHubV49Freecam_" .. tostring(math.floor(os.clock() * 1000000))
+    local lookBindName = bindName .. "_MouseLook"
+    local statusLabel, refresh, stopCamera
+    local defaults = {
+        V49ShoulderDistance = 8, V49ShoulderOffset = 2, V49ShoulderHeight = 1,
+        V49FreecamSpeed = 26, V49FreecamResponse = 10,
+        V49CameraSensitivity = 100
+    }
+    for key, value in pairs(defaults) do if settings[key] == nil then settings[key] = value end end
+
+    local function enabled()
+        return alive and ctx.Active() and ctx.Enabled()
+    end
+
+    local function notify(message, errorFlag)
+        ctx.Record("V4.9 Camera: " .. tostring(message), errorFlag)
+        if statusLabel and statusLabel.Parent then statusLabel.Text = tostring(message) end
+        if ctx.Notify then ctx.Notify(tostring(message)) end
+    end
+
+    local function finite(number)
+        return type(number) == "number" and number == number and math.abs(number) < math.huge
+    end
+
+    local function numberSetting(key, minimum, maximum, fallback)
+        local value = settings[key]
+        return finite(value) and clamp(value, minimum, maximum) or fallback
+    end
+
+    local function inputAllowed()
+        return enabled() and windowFocused and (not ctx.WindowFocused or ctx.WindowFocused())
+            and not UIS:GetFocusedTextBox() and not (ctx.MenuOpen and ctx.MenuOpen())
+    end
+
+    local function characterParts()
+        local character = player.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        local head = character and character:FindFirstChild("Head")
+        if not character or not character.Parent or not humanoid or humanoid.Health <= 0
+            or not root or not root:IsA("BasePart") then return nil end
+        if head and not head:IsA("BasePart") then head = nil end
+        return character, humanoid, root, head
+    end
+
+    local function writeProperty(object, property, value)
+        if not state then return end
+        local properties = state.properties[object]
+        if not properties then properties = {}; state.properties[object] = properties end
+        local entry = properties[property]
+        if not entry then
+            entry = {original = object[property], hasOriginal = true}
+            properties[property] = entry
+        end
+        object[property] = value
+        entry.last = object[property]
+    end
+
+    local function releaseMouse()
+        local previous = inputState
+        inputState = nil
+        mouseDelta = Vector2.zero
+        if not previous then return end
+        for property, entry in pairs(previous) do
+            pcall(function() if UIS[property] == entry.last then UIS[property] = entry.original end end)
+        end
+    end
+
+    local function lockMouse()
+        if not inputState then
+            inputState = {
+                MouseBehavior = {original = UIS.MouseBehavior},
+                MouseIconEnabled = {original = UIS.MouseIconEnabled}
+            }
+        end
+        for property, value in pairs({MouseBehavior = Enum.MouseBehavior.LockCurrentPosition, MouseIconEnabled = false}) do
+            local entry = inputState[property]
+            if entry.last ~= nil and UIS[property] ~= entry.last then entry.original = UIS[property] end
+            UIS[property] = value
+            entry.last = UIS[property]
+        end
+    end
+
+    local function configureAngles(cf)
+        local look = cf.LookVector
+        yaw = math.atan2(-look.X, -look.Z)
+        pitch = math.asin(clamp(look.Y, -1, 1))
+    end
+
+    local function restoreProperty(object, property, entry)
+        pcall(function()
+            if object[property] ~= entry.last then return end
+            local original = entry.original
+            if property == "CameraSubject" and original and not original.Parent then
+                local _, humanoid = characterParts()
+                original = humanoid
+            end
+            object[property] = original
+        end)
+    end
+
+    stopCamera = function()
+        local previous = state
+        mode, state = "Normal", nil
+        velocity, mouseDelta = Vector3.zero, Vector2.zero
+        mouseHeld = false
+        pcall(function() CAS:UnbindAction(bindName) end)
+        pcall(function() CAS:UnbindAction(lookBindName) end)
+        releaseMouse()
+        if previous then
+            for object, properties in pairs(previous.properties) do
+                for property, entry in pairs(properties) do
+                    if property ~= "CameraType" then restoreProperty(object, property, entry) end
+                end
+                if properties.CameraType then restoreProperty(object, "CameraType", properties.CameraType) end
+            end
+        end
+        if ctx.ReleaseCamera then ctx.ReleaseCamera(owner) end
+        if refresh then refresh() end
+    end
+
+    local function onError(message)
+        stopCamera()
+        notify("Modo de camara detenido: " .. tostring(message), true)
+    end
+
+    local function connect(signal, callback)
+        local connection = signal:Connect(function(...)
+            if not alive or not ctx.Active() then return end
+            local ok, err = pcall(callback, ...)
+            if not ok then onError(err) end
+        end)
+        connections[#connections + 1] = connection
+        ctx.Track(connection)
+        return connection
+    end
+
+    local function blockFreecamMovement()
+        CAS:BindActionAtPriority(bindName, function()
+            if mode == "Freecam" and not UIS:GetFocusedTextBox() then return Enum.ContextActionResult.Sink end
+            return Enum.ContextActionResult.Pass
+        end, false, 3100, Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D,
+            Enum.KeyCode.Q, Enum.KeyCode.E, Enum.KeyCode.Space,
+            Enum.KeyCode.Up, Enum.KeyCode.Down, Enum.KeyCode.Left, Enum.KeyCode.Right)
+    end
+
+    local function bindMouseLook()
+        local function handleMouseLook(inputStateValue)
+            -- End/Cancel always release our capture, including after a menu/focus change.
+            if inputStateValue == Enum.UserInputState.End or inputStateValue == Enum.UserInputState.Cancel then
+                mouseHeld = false
+                releaseMouse()
+            end
+            if mode == "Normal" or not inputAllowed() then
+                mouseHeld = false
+                releaseMouse()
+                return Enum.ContextActionResult.Pass
+            end
+            if inputStateValue == Enum.UserInputState.Begin then
+                mouseHeld = true
+                lockMouse()
+            end
+            return Enum.ContextActionResult.Sink
+        end
+        CAS:BindActionAtPriority(lookBindName, function(_, inputStateValue)
+            local ok, result = pcall(handleMouseLook, inputStateValue)
+            if not ok then onError(result); return Enum.ContextActionResult.Pass end
+            return result
+        end, false, 3101, Enum.UserInputType.MouseButton2)
+    end
+
+    local function beginMode(nextMode, pose)
+        if not enabled() then notify("Sal de SAFE MODE y TEST MODE para activar la camara."); return false end
+        local camera = workspace.CurrentCamera
+        if not camera then notify("No hay una camara activa."); return false end
+        if nextMode == "Shoulder" and not characterParts() then notify("Espera a que aparezca tu personaje."); return false end
+        stopCamera()
+        if ctx.ClaimCamera and ctx.ClaimCamera(owner) == false then
+            notify("No se pudo obtener el control de la camara."); return false
+        end
+        if ctx.StopFly then ctx.StopFly() end
+        state = {camera = camera, properties = {}}
+        mode = nextMode
+        position = (pose and pose.cf or camera.CFrame).Position
+        velocity = Vector3.zero
+        configureAngles(pose and pose.cf or camera.CFrame)
+        writeProperty(camera, "CameraType", Enum.CameraType.Scriptable)
+        writeProperty(camera, "CFrame", pose and pose.cf or camera.CFrame)
+        if pose then writeProperty(camera, "FieldOfView", pose.fov) end
+        local _, humanoid = characterParts()
+        if humanoid then writeProperty(camera, "CameraSubject", humanoid) end
+        if nextMode == "Shoulder" then
+            writeProperty(player, "CameraMode", Enum.CameraMode.Classic)
+        else blockFreecamMovement() end
+        bindMouseLook()
+        if refresh then refresh() end
+        return true
+    end
+
+    function api.StartFreecam()
+        if mode == "Freecam" then stopCamera(); return true end
+        local ok, result = pcall(beginMode, "Freecam")
+        if not ok then onError(result); return false end
+        return result
+    end
+
+    function api.StartShoulder()
+        if mode == "Shoulder" then stopCamera(); return true end
+        local ok, result = pcall(beginMode, "Shoulder")
+        if not ok then onError(result); return false end
+        return result
+    end
+
+    function api.StopCamera() stopCamera() end
+    function api.CameraBusy() return mode ~= "Normal" end
+    function api.GetMode() return mode end
+    function api.Stop() stopCamera() end
+
+    function api.Destroy()
+        if not alive then return end
+        stopCamera()
+        alive = false
+        for _, connection in ipairs(connections) do pcall(function() connection:Disconnect() end) end
+        connections, poses = {}, {}
+    end
+    if ctx.RegisterCleanup then ctx.RegisterCleanup(api.Destroy) end
+
+    local function switchShoulder()
+        side = -side
+        if refresh then refresh() end
+    end
+
+    local function savePose()
+        if not enabled() then notify("Sal de SAFE MODE antes de guardar una vista."); return end
+        local camera = workspace.CurrentCamera
+        if not camera then return end
+        poses[selectedSlot] = {cf = camera.CFrame, fov = camera.FieldOfView, place = game.PlaceId}
+        notify("Vista " .. selectedSlot .. " guardada para esta sesion.")
+        refresh()
+    end
+
+    local function loadPose()
+        local pose = poses[selectedSlot]
+        if not pose then notify("Ese espacio de camara esta vacio."); return end
+        if pose.place ~= game.PlaceId then notify("Esa vista pertenece a otro lugar."); return end
+        if mode == "Freecam" and state and state.camera == workspace.CurrentCamera then
+            position, velocity = pose.cf.Position, Vector3.zero
+            configureAngles(pose.cf)
+            writeProperty(state.camera, "CFrame", pose.cf)
+            writeProperty(state.camera, "FieldOfView", pose.fov)
+        else
+            local ok, result = pcall(beginMode, "Freecam", pose)
+            if not ok then onError(result) end
+        end
+        refresh()
+    end
+
+    local function updateRotation(dt)
+        local delta = mouseDelta
+        mouseDelta = Vector2.zero
+        if not inputAllowed() then mouseHeld = false; releaseMouse(); return end
+        if mouseHeld then
+            lockMouse()
+            local sensitivity = numberSetting("V49CameraSensitivity", 25, 300, 100) / 100 * 0.0025
+            yaw = yaw - delta.X * sensitivity
+            pitch = clamp(pitch - delta.Y * sensitivity, -1.5, 1.5)
+        else releaseMouse() end
+        local horizontal, vertical = 0, 0
+        if UIS:IsKeyDown(Enum.KeyCode.Left) then horizontal = horizontal + 1 end
+        if UIS:IsKeyDown(Enum.KeyCode.Right) then horizontal = horizontal - 1 end
+        if UIS:IsKeyDown(Enum.KeyCode.Up) then vertical = vertical + 1 end
+        if UIS:IsKeyDown(Enum.KeyCode.Down) then vertical = vertical - 1 end
+        yaw = yaw + horizontal * dt * 1.5
+        pitch = clamp(pitch + vertical * dt * 1.2, -1.5, 1.5)
+    end
+
+    local function shoulderStep(camera, rotation)
+        local character, humanoid, root, head = characterParts()
+        if not character then stopCamera(); return end
+        if camera.CameraSubject ~= humanoid then writeProperty(camera, "CameraSubject", humanoid) end
+        local height = numberSetting("V49ShoulderHeight", -1, 4, 1)
+        local focus = (head and head.Position or root.Position + Vector3.new(0, 2, 0)) + Vector3.new(0, height, 0)
+        local distance = numberSetting("V49ShoulderDistance", 2, 20, 8)
+        local lateral = numberSetting("V49ShoulderOffset", 0, 5, 2) * side
+        local desired = focus - rotation.LookVector * distance + rotation.RightVector * lateral
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = {character, camera}
+        params.RespectCanCollide = true
+        params.IgnoreWater = true
+        local ray = desired - focus
+        if ray.Magnitude > 0.01 then
+            local hit = workspace:Raycast(focus, ray, params)
+            if hit then desired = hit.Position - ray.Unit * math.min(0.35, ray.Magnitude * 0.25) end
+        end
+        local target = focus + rotation.LookVector * 25
+        if (target - desired).Magnitude < 0.01 then target = desired + rotation.LookVector end
+        writeProperty(camera, "CFrame", CFrame.lookAt(desired, target))
+        writeProperty(camera, "Focus", CFrame.new(focus))
+    end
+
+    local function freecamStep(camera, rotation, dt)
+        local targetVelocity = Vector3.zero
+        if inputAllowed() then
+            local x, y, z = 0, 0, 0
+            if UIS:IsKeyDown(Enum.KeyCode.W) then z = z - 1 end
+            if UIS:IsKeyDown(Enum.KeyCode.S) then z = z + 1 end
+            if UIS:IsKeyDown(Enum.KeyCode.A) then x = x - 1 end
+            if UIS:IsKeyDown(Enum.KeyCode.D) then x = x + 1 end
+            if UIS:IsKeyDown(Enum.KeyCode.Q) then y = y - 1 end
+            if UIS:IsKeyDown(Enum.KeyCode.E) then y = y + 1 end
+            local direction = rotation:VectorToWorldSpace(Vector3.new(x, 0, z)) + Vector3.new(0, y, 0)
+            if direction.Magnitude > 0.001 then
+                targetVelocity = direction.Unit * numberSetting("V49FreecamSpeed", 1, 150, 26)
+            end
+            local response = numberSetting("V49FreecamResponse", 2, 30, 10)
+            velocity = velocity:Lerp(targetVelocity, 1 - math.exp(-response * dt))
+        else velocity = Vector3.zero end
+        position = position + velocity * dt
+        writeProperty(camera, "CFrame", CFrame.new(position) * rotation)
+        writeProperty(camera, "Focus", CFrame.new(position + rotation.LookVector * 20))
+        local _, humanoid = characterParts()
+        if humanoid then humanoid:Move(Vector3.zero, false) end
+    end
+
+    local function cameraStep(dt)
+        if mode == "Normal" then return end
+        if not enabled() or not windowFocused or (ctx.WindowFocused and not ctx.WindowFocused()) then stopCamera(); return end
+        local camera = workspace.CurrentCamera
+        if not camera or not state or state.camera ~= camera or camera.CameraType ~= Enum.CameraType.Scriptable then stopCamera(); return end
+        if not finite(dt) then return end
+        local step = clamp(dt, 0, 0.1)
+        updateRotation(step)
+        local rotation = CFrame.Angles(0, yaw, 0) * CFrame.Angles(pitch, 0, 0)
+        if mode == "Shoulder" then shoulderStep(camera, rotation)
+        else freecamStep(camera, rotation, step) end
+    end
+
+    refresh = function()
+        if controls.shoulder then controls.shoulder.Text = "SHOULDER CAMERA: " .. (mode == "Shoulder" and "ON" or "OFF") end
+        if controls.side then controls.side.Text = "CAMERA SHOULDER: " .. (side > 0 and "RIGHT" or "LEFT") .. " (V)" end
+        if controls.freecam then controls.freecam.Text = "FREECAM V2: " .. (mode == "Freecam" and "ON" or "OFF") end
+        if controls.slot then controls.slot.Text = "CAMERA POSE SLOT: " .. selectedSlot .. (poses[selectedSlot] and " (saved)" or " (empty)") end
+    end
+
+    ctx.SetPage("Visuals")
+    ctx.Info("V4.9 SHOULDER CAMERA / FREECAM V2", 32)
+    statusLabel = ctx.Info("Camara local. RMB para girar, flechas como alternativa. Los modos de camara del hub son excluyentes.", 65)
+    controls.shoulder = ctx.Button("SHOULDER CAMERA: OFF", function() api.StartShoulder() end)
+    controls.side = ctx.Button("CAMERA SHOULDER: RIGHT (V)", switchShoulder)
+    ctx.Slider("V49ShoulderDistance", "Shoulder distance", 2, 20, 1, " studs")
+    ctx.Slider("V49ShoulderOffset", "Shoulder side offset", 0, 5, 0.25, " studs")
+    ctx.Slider("V49ShoulderHeight", "Shoulder height offset", -1, 4, 0.25, " studs")
+    ctx.Info("V cambia de hombro cuando esta camara esta activa. Si V ya es una tecla del menu/ragebot/cierre, usa el boton. Un raycast acorta la distancia ante paredes detectables.", 86)
+    controls.freecam = ctx.Button("FREECAM V2: OFF", function() api.StartFreecam() end)
+    ctx.Slider("V49FreecamSpeed", "Freecam V2 speed", 1, 150, 1, " studs/s")
+    ctx.Slider("V49FreecamResponse", "Freecam V2 response", 2, 30, 1, "")
+    ctx.Slider("V49CameraSensitivity", "Camera mouse sensitivity", 25, 300, 5, "%")
+    ctx.Info("FREECAM V2: WASD, Q/E para altura y RMB para girar; flechas alternativas. Oculta el menu para moverte. Una respuesta mayor acelera y frena mas rapido.", 80)
+    controls.slot = ctx.Button("CAMERA POSE SLOT: 1 (empty)", function() selectedSlot = selectedSlot % 3 + 1; refresh() end)
+    ctx.Button("SAVE CAMERA POSE", savePose)
+    ctx.Button("LOAD CAMERA POSE", loadPose)
+    ctx.Button("CLEAR CAMERA POSE", function() poses[selectedSlot] = nil; refresh() end)
+    ctx.Info("Tres vistas guardadas por sesion: posicion, orientacion y FOV. Cargar una vista activa Freecam V2 y no mueve al personaje.", 65)
+    ctx.Button("RESTORE V4.9 CAMERA", stopCamera)
+
+    connect(RunService.RenderStepped, cameraStep)
+    connect(UIS.InputBegan, function(input, processed)
+        if processed or mode == "Normal" or not inputAllowed() then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton2 then mouseHeld = true; return end
+        if mode == "Shoulder" and input.KeyCode == Enum.KeyCode.V then
+            if settings.MenuKey == "V" or settings.ManualKey == "V" or settings.CloseKey == "V" then return end
+            switchShoulder()
+        end
+    end)
+    connect(UIS.InputChanged, function(input)
+        if mode ~= "Normal" and mouseHeld and inputAllowed() and input.UserInputType == Enum.UserInputType.MouseMovement then
+            local delta = input.Delta
+            if delta and finite(delta.X) and finite(delta.Y) then mouseDelta = mouseDelta + Vector2.new(delta.X, delta.Y) end
+        end
+    end)
+    connect(UIS.InputEnded, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton2 then mouseHeld = false; releaseMouse() end
+    end)
+    connect(UIS.WindowFocusReleased, function() windowFocused = false; stopCamera() end)
+    connect(UIS.WindowFocused, function() windowFocused = true end)
+    connect(player.CharacterRemoving, stopCamera)
+    connect(player.CharacterAdded, stopCamera)
+    connect(workspace:GetPropertyChangedSignal("CurrentCamera"), stopCamera)
+    if ctx.AddRefresher then ctx.AddRefresher(refresh) end
+    refresh()
+    return api
+end
+
+)(ctx)
+-- END V49 camera_extension.lua
+
+    if v48.v49.aim then
+        local previousAllows = v48.extras.AllowsTarget
+        v48.extras.AllowsTarget = function(player, part)
+            return not v48.v49.aim.IsIgnored(player) and previousAllows(player, part)
+        end
+    end
+    v48.context.TriggerCandidate = function(player, part, dt)
+        return not v48.v49.aim or v48.v49.aim.TriggerCandidate(player, part, dt)
+    end
+    v48.context.ResetTrigger = function() if v48.v49.aim then v48.v49.aim.ResetTrigger() end end
+    v48.context.BeforeLegacyMovement = function(key, value)
+        if v48.v49.motion then v48.v49.motion.OnLegacyMovement(key, value) end
+    end
+    v48.context.BlockLegacyJump = function()
+        return v48.v49.motion and v48.v49.motion.BlockLegacyJump() or false
+    end
+    v48.context.BeforeLegacyCamera = function()
+        if v48.v49.camera then v48.v49.camera.StopCamera() end
+        if v48.v49.motion then v48.v49.motion.BeginCamera() end
+    end
+    v48.context.BeforePositionChange = function(reason)
+        if v48.v49.motion then v48.v49.motion.CancelTransient(reason) end
+    end
+    container = pages.Main
+    info("V4.9: 15 mejoras de cliente integradas. Las funciones anteriores siguen disponibles; las opciones del servidor mantienen sus limites de compatibilidad.", 75)
+end
+
+container = pages.Settings
+info("V4.9 CLIENT / COMPATIBILIDAD", 26)
+local capabilityStatus = info(v48.inputReport(), 112)
+button("REVISAR APIS DISPONIBLES", function() capabilityStatus.Text = v48.inputReport() end)
+info("Las funciones de cliente pueden ser corregidas por el servidor. No se descargan scripts ni se prueban clics al detectar APIs. Las opciones no compatibles indican el motivo.", 85)
+container = pages.Main
+if v47.watchObject then for _, obj in ipairs(gui:GetDescendants()) do v47.watchObject(obj) end end
+
+applyTheme()
+record("V4.9 Client: interfaz preparada; modo seguro activo")
+if v47.startup then v47.startup() end
+
+-- ARRASTRAR MENU: raton y toque; no cambia el tamano durante el arrastre.
+do
+    local dragInput, dragStart, startPos
+    table.insert(connections, title.InputBegan:Connect(function(input)
+        if not active or dragInput then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput, dragStart, startPos = input, input.Position, frame.Position
+        end
+    end))
+    table.insert(connections, UIS.InputChanged:Connect(function(input)
+        if not active or not dragInput then return end
+        if (dragInput.UserInputType == Enum.UserInputType.Touch and input == dragInput)
+            or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement) then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end))
+    table.insert(connections, UIS.InputEnded:Connect(function(input)
+        if dragInput and (input == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1)) then
+            dragInput = nil
+            if v45.applyScale then v45.applyScale() end
+        end
+    end))
+    table.insert(connections, UIS.WindowFocusReleased:Connect(function()
+        dragInput = nil
+        if active and v45.applyScale then v45.applyScale() end
+    end))
+end
+
+-- ESP
+
+local function updateESP()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= me then
+            local c = p.Character
+            local h = highlights[p]
+
+            if h and h.Parent ~= c then
+                h:Destroy()
+                highlights[p] = nil
+            end
+
+            if settings.ESP and c then
+                if not highlights[p] then
+                    local esp = Instance.new("Highlight")
+                    esp.Name = "RivalsESP"
+                    esp.FillColor =
+                        Color3.fromRGB(255, 255, 255)
+                    esp.OutlineColor =
+                        Color3.new(1, 1, 1)
+                    esp.FillTransparency = 0.70
+                    esp.DepthMode =
+                        Enum.HighlightDepthMode.AlwaysOnTop
+                    esp.Parent = c
+                    highlights[p] = esp
+                end
+            elseif highlights[p] then
+                highlights[p]:Destroy()
+                highlights[p] = nil
+            end
+        end
+    end
+end
+
+-- FLY
+
+stopFly = function()
+    if v48.v49.motion then v48.v49.motion.ResetFly() end
+    if flyVelocity then
+        flyVelocity:Destroy()
+        flyVelocity = nil
+    end
+
+    if flyAttachment then
+        flyAttachment:Destroy()
+        flyAttachment = nil
+    end
+end
+
+-- Restablecer el estado fisico al desaparecer el personaje.
+table.insert(connections, me.CharacterRemoving:Connect(function()
+    restoreCollisions()
+    stopFly()
+end))
+
+-- NOCLIP: actualizar las colisiones antes de la simulacion.
+-- PreSimulation sustituye al antiguo evento Stepped.
+table.insert(connections, RunService.PreSimulation:Connect(function()
+    local ok, err = pcall(function()
+    if not active then return end
+    if testMode or v45.safe or not settings.NoClip then
+        if noclipCharacter or next(savedCollisions) then
+            restoreCollisions()
+        end
+        return
+    end
+
+    local char = me.Character
+    if char ~= noclipCharacter then
+        restoreCollisions()
+        noclipCharacter = char
+    end
+    if not char then return end
+
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then
+            if savedCollisions[part] == nil then
+                savedCollisions[part] = part.CanCollide
+            end
+            part.CanCollide = false
+        end
+    end
+    end)
+    if not ok then
+        settings.NoClip = false
+        pcall(restoreCollisions)
+        styleToggle("NoClip")
+        record("NoClip desactivado: " .. tostring(err), true)
+    end
+end))
+
+-- RAGEBOT / KNIFE BACKSTAB
+-- Activar solamente en duelos privados acordados con el otro jugador.
+-- No se cambia el arma: el usuario equipa Knife antes de comenzar.
+-- La deteccion de ronda es heuristica; el V4 no contiene la API de RIVALS.
+-- El estado no se guarda en las preferencias ni se activa automaticamente.
+do
+    local DISTANCE_BEHIND = 2.5
+    local CLICK_DELAY = 0.045
+    local START_WINDOW = 3
+    local rage = {}
+
+    local function status(message)
+        if rageStatusLabel and rageStatusLabel.Parent then
+            local messageText = "Ragebot: " .. message
+            if rageStatusLabel.Text ~= messageText then
+                rageStatusLabel.Text = messageText
+                record(messageText)
+            end
+        end
+    end
+
+    local function liveRoot(player)
+        local char = player and player.Character
+        local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not humanoid or humanoid.Health <= 0
+            or not root or not root:IsA("BasePart") then
+            return nil, nil, char
+        end
+        return root, humanoid, char
+    end
+
+    -- Selector independiente. En AUTO se mantiene el criterio original
+    -- de un solo adversario inequivoco, sin depender de FOV ni de Aimbot.
+    local function findRageTarget()
+        if rageTargetMode == "NONE" then return nil, "sin objetivo; elige jugador o AUTO" end
+        if selectedRageTarget then
+            if selectedRageTarget.Parent ~= Players then
+                return nil, "el objetivo salio; elige RAGEBOT TARGET"
+            end
+            if selectedRageTarget ~= me and liveRoot(selectedRageTarget) then
+                return selectedRageTarget
+            end
+            return nil, "esperando al objetivo de Ragebot"
+        end
+        local candidate
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= me then
+                local ally = not me.Neutral and not p.Neutral
+                    and me.Team ~= nil and me.Team == p.Team
+                if not ally then
+                    if candidate then
+                        return nil, "selecciona RAGEBOT TARGET para evitar otro jugador"
+                    end
+                    candidate = p
+                end
+            end
+        end
+        if candidate and liveRoot(candidate) then return candidate end
+        return nil, "esperando rival vivo"
+    end
+
+    -- Atributos opcionales: solo se usan si el juego los expone realmente.
+    -- No se presupone que RIVALS tenga ninguno de estos nombres.
+    local roundKeys = {
+        "RoundActive", "IsRoundActive", "RoundInProgress",
+        "RoundState", "RoundPhase", "RoundStatus"
+    }
+    local activePhases = {
+        active = true, playing = true, inprogress = true,
+        started = true, live = true, fighting = true, combat = true,
+        roundactive = true, roundstarted = true
+    }
+    local inactivePhases = {
+        waiting = true, countdown = true, intermission = true,
+        ended = true, finished = true, lobby = true, starting = true,
+        preparation = true, loading = true, inactive = true,
+        roundended = true, notstarted = true
+    }
+    local function readRoundSignal()
+        local sources = {me, workspace}
+        if me.Character then table.insert(sources, 2, me.Character) end
+        for _, obj in ipairs(sources) do
+            for _, key in ipairs(roundKeys) do
+                local value = obj:GetAttribute(key)
+                if type(value) == "boolean" then
+                    return value
+                elseif type(value) == "string" then
+                    local phase = string.lower(value):gsub("[^%w]", "")
+                    if activePhases[phase] then return true end
+                    if inactivePhases[phase] then return false end
+                end
+            end
+        end
+        return nil
+    end
+
+    local function isFrozen(root, humanoid)
+        return root.Anchored or humanoid.WalkSpeed <= 0
+    end
+
+    -- Las funciones de entrada no son parte de la API normal de LocalScript.
+    -- Se elige una disponible y se comprueba su ejecucion con pcall.
+    local function getClicker()
+        return function()
+            local ok, reason = v48.click(2)
+            if not ok then error(reason, 0) end
+        end
+    end
+
+    -- +Z local es la espalda del HumanoidRootPart (-Z es el frente).
+    local function placeBehind(root, enemyRoot)
+        v48.rageBusyUntil = os.clock() + 0.20
+        if v48.v49.motion then v48.v49.motion.CancelTransient("ragebot") end
+        local behind = enemyRoot.CFrame:PointToWorldSpace(
+            Vector3.new(0, 0, DISTANCE_BEHIND)
+        )
+        root.CFrame = CFrame.lookAt(behind, enemyRoot.Position)
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+        local currentCamera = workspace.CurrentCamera
+        if currentCamera then
+            local head = enemyRoot.Parent:FindFirstChild("Head")
+            local aim = head and head:IsA("BasePart") and head.Position or enemyRoot.Position
+            currentCamera.CFrame = CFrame.lookAt(
+                currentCamera.CFrame.Position, aim
+            )
+        end
+    end
+
+    resetRagebot = function()
+        v48.rageBusyUntil = 0
+        clearTable(rage)
+        if settings.Ragebot and active and not testMode and not v45.safe then
+            if rageTargetMode == "NONE" then
+                status("sin objetivo; elige jugador o AUTO")
+                return
+            end
+            local root, humanoid, char = liveRoot(me)
+            rage.char = char
+            rage.signal = readRoundSignal()
+            rage.frozen = root and isFrozen(root, humanoid) or false
+            rage.wasDead = false
+            status("armado; esperando inicio de ronda (Knife manual)")
+        else
+            status("OFF")
+        end
+    end
+
+    requestRagebot = function(reason)
+        if not active or not settings.Ragebot or testMode or v45.safe or rageTargetMode == "NONE" then return end
+        if rage.attack or rage.pending then return end
+        rage.pending = os.clock() + START_WINDOW
+        rage.reason = reason
+        status("inicio detectado: " .. reason)
+    end
+
+    local function tickRagebot()
+        if not active or not settings.Ragebot or testMode or v45.safe or rageTargetMode == "NONE" then return end
+        local now = os.clock()
+        local root, humanoid, char = liveRoot(me)
+        local signal = readRoundSignal()
+        local frozen = root and isFrozen(root, humanoid) or false
+        local newCharacter = char and rage.char and char ~= rage.char
+        local resumed = root and rage.frozen and not frozen
+        local respawned = root and (newCharacter or rage.wasDead)
+
+        -- Inicio confirmado si existe un indicador, o fallback de spawn /
+        -- desbloqueo del personaje cuando no se conoce el estado de ronda.
+        if signal == true and rage.signal ~= true then
+            requestRagebot("round active")
+        elseif signal == nil and (resumed or respawned) then
+            requestRagebot(resumed and "unfreeze" or "respawn")
+        end
+        rage.signal = signal
+        if char then rage.char = char end
+        if root then rage.frozen = frozen end
+        rage.wasDead = not root
+        if not v48.canInput() then
+            rage.attack = nil
+            if rage.pending and now > rage.pending then rage.pending = nil end
+            return
+        end
+
+        -- Un solo clic por intento. Se cancela si cambian los personajes,
+        -- se desactiva el hub o el objetivo ya no esta disponible.
+        if rage.attack then
+            local attack = rage.attack
+            local enemyRoot = liveRoot(attack.target)
+            if not root or root ~= attack.root or not enemyRoot
+                or enemyRoot ~= attack.enemyRoot or frozen or settings.Fly
+                or attack.targetRevision ~= rageTargetRevision
+                or (signal == false and attack.reason ~= "manual") then
+                rage.attack = nil
+                status("intento cancelado; esperando otra ronda")
+                return
+            end
+            if now >= attack.clickAt then
+                rage.attack = nil
+                if UIS:GetFocusedTextBox() then
+                    status("cancelado: estas escribiendo")
+                    return
+                end
+                local ok, err = pcall(function()
+                    -- Ajuste final de posicion y orientacion antes del heavy.
+                    placeBehind(root, enemyRoot)
+                    attack.click()
+                end)
+                if ok then
+                    status("clic derecho enviado; esperando siguiente ronda")
+                else
+                    status("no se pudo enviar clic/TP; revisa Xeno")
+                    record("Ragebot: " .. tostring(err), true)
+                end
+            end
+            return
+        end
+
+        if not rage.pending then return end
+        if now > rage.pending then
+            rage.pending = nil
+            status("sin inicio valido. " .. settings.ManualKey .. " para prueba manual")
+            return
+        end
+        if signal == false and rage.reason ~= "manual" then
+            rage.pending = nil
+            status("esperando inicio de ronda")
+            return
+        end
+        if not root or frozen then return end
+        if settings.Fly then
+            status("desactiva Fly antes de usar Ragebot")
+            return
+        end
+        if UIS:GetFocusedTextBox() then return end
+        local target, reason = findRageTarget()
+        if not target then
+            status(reason)
+            return
+        end
+        local enemyRoot = liveRoot(target)
+        if not enemyRoot then return end
+        local click = getClicker()
+        if not click then
+            rage.pending = nil
+            status("sin API de clic derecho compatible")
+            return
+        end
+        local reasonForAttack = rage.reason
+        rage.pending = nil
+        local ok, err = pcall(placeBehind, root, enemyRoot)
+        if not ok then
+            status("error de teletransporte")
+            record("Ragebot: " .. tostring(err), true)
+            return
+        end
+        rage.attack = {
+            root = root, target = target, enemyRoot = enemyRoot,
+            targetRevision = rageTargetRevision,
+            clickAt = now + CLICK_DELAY, click = click, reason = reasonForAttack
+        }
+        status("TP a " .. target.DisplayName .. "; enviando heavy")
+    end
+
+    table.insert(connections, RunService.Heartbeat:Connect(function()
+        if not active or not settings.Ragebot or testMode or v45.safe or rageTargetMode == "NONE" then return end
+        local ok, err = pcall(tickRagebot)
+        if not ok then
+            settings.Ragebot = false
+            resetRagebot()
+            if buttons.Ragebot then
+                buttons.Ragebot.Text = "Ragebot : OFF"
+                buttons.Ragebot.BackgroundColor3 = theme().button
+            end
+            status("OFF por error; consulta consola")
+            record("Ragebot: " .. tostring(err), true)
+        end
+    end))
+end
+
+-- BUCLE PRINCIPAL
+
+local espTimer = 0
+table.insert(connections, RunService.RenderStepped:Connect(function(dt)
+    if not active then return end
+    camera = workspace.CurrentCamera
+    if not camera or testMode or v45.safe then return end
+    if v48.extras then
+        local ok, err = pcall(v48.extras.UpdateESP, dt)
+        if not ok then
+            settings.ESP = false
+            pcall(v48.extras.ClearESP)
+            styleToggle("ESP")
+            if not v48.espError then record("ESP: " .. tostring(err), true); v48.espError = true end
+        end
+    elseif settings.ESP then
+        espTimer = espTimer + dt
+        if espTimer >= 0.3 then
+            espTimer = 0
+            local ok, err = pcall(updateESP)
+            if not ok then settings.ESP = false; clearHighlights(); styleToggle("ESP"); record("ESP: " .. tostring(err), true) end
+        end
+    end
+    if not (settings.Aimbot or settings["Aimbot V2"]) or UIS:GetFocusedTextBox() or not v48.windowFocused or v48.automationBusy() then return end
+    local ok, err = pcall(function()
+        if v48.v49.aim and not v48.v49.aim.CanAim() then return end
+        local target = getTarget()
+        if not validTarget(target) then return end
+        local part = v48.extras and v48.extras.AimPart(target) or target.Character:FindFirstChild("Head")
+        if not part or not part:IsA("BasePart") then return end
+        if v48.extras and not v48.extras.AimAllowed(target) then return end
+        local smooth = v48.extras and v48.extras.Smoothness(settings["Aimbot V2"]) or (settings["Aimbot V2"] and 0.65 or settings.Smoothness)
+        local alpha = 1 - (1 - clamp(smooth, 0.001, 1)) ^ clamp(dt * 60, 0, 6)
+        local origin = camera.CFrame.Position
+        local aimPosition = v48.v49.aim and v48.v49.aim.AimPosition(target, part) or part.Position
+        if aimPosition and (aimPosition - origin).Magnitude > 0.001 then
+            camera.CFrame = camera.CFrame:Lerp(CFrame.lookAt(origin, aimPosition), alpha)
+        end
+    end)
+    if not ok then
+        settings.Aimbot, settings["Aimbot V2"] = false, false
+        styleToggle("Aimbot"); styleToggle("Aimbot V2")
+        record("Aimbot desactivado: " .. tostring(err), true)
+    end
+end))
+
+-- FLY: bucle fisico independiente del renderizado de la camara.
+table.insert(connections, RunService.PreSimulation:Connect(function(dt)
+    local ok, err = pcall(function()
+    if not active then return end
+
+    if testMode or v45.safe or not settings.Fly or (v48.gameplay and v48.gameplay.BlockMovement and v48.gameplay.BlockMovement()) then
+        if flyAttachment or flyVelocity then stopFly() end
+        return
+    end
+    local char = me.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+    local currentCamera = workspace.CurrentCamera
+
+    if not root or not root:IsA("BasePart")
+        or not humanoid or humanoid.Health <= 0 or not currentCamera then
+        stopFly()
+        return
+    end
+
+    if not flyAttachment or flyAttachment.Parent ~= root
+        or not flyVelocity or flyVelocity.Parent ~= root then
+        stopFly()
+
+        flyAttachment = Instance.new("Attachment")
+        flyAttachment.Parent = root
+
+        flyVelocity = Instance.new("LinearVelocity")
+        flyVelocity.Attachment0 = flyAttachment
+        flyVelocity.RelativeTo = Enum.ActuatorRelativeTo.World
+        flyVelocity.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
+        flyVelocity.MaxForce = math.huge
+        flyVelocity.VectorVelocity = Vector3.zero
+        flyVelocity.Parent = root
+    end
+
+    local direction = Vector3.zero
+    local cf = currentCamera.CFrame
+
+    if not UIS:GetFocusedTextBox() then
+        if UIS:IsKeyDown(Enum.KeyCode.W) then
+            direction = direction + cf.LookVector
+        end
+        if UIS:IsKeyDown(Enum.KeyCode.S) then
+            direction = direction - cf.LookVector
+        end
+        if UIS:IsKeyDown(Enum.KeyCode.A) then
+            direction = direction - cf.RightVector
+        end
+        if UIS:IsKeyDown(Enum.KeyCode.D) then
+            direction = direction + cf.RightVector
+        end
+        if UIS:IsKeyDown(Enum.KeyCode.Space) then
+            direction = direction + Vector3.yAxis
+        end
+        if UIS:IsKeyDown(Enum.KeyCode.LeftShift)
+            or UIS:IsKeyDown(Enum.KeyCode.RightShift) then
+            direction = direction - Vector3.yAxis
+        end
+    end
+
+    if v48.v49.motion then
+        flyVelocity.VectorVelocity = v48.v49.motion.TransformFly(direction, dt or 1 / 60, root)
+    else
+        flyVelocity.VectorVelocity = direction.Magnitude > 0 and direction.Unit * settings.FlySpeed or Vector3.zero
+    end
+    end)
+    if not ok then
+        settings.Fly = false
+        pcall(stopFly)
+        styleToggle("Fly")
+        record("Fly desactivado: " .. tostring(err), true)
+    end
+end))
+
+-- LIMPIEZA
+
+cleanup = function()
+    if not active then return end
+    if settings.AutoSave and v44.autoSave then v44.autoSave(true) end
+    v48.v49.stop(true)
+    v48.releaseInput()
+    for _, module in pairs({v48.gameplay, v48.extras, v48.effects}) do
+        if module and module.Destroy then local ok, err = pcall(module.Destroy); if not ok then record("Cleanup: " .. tostring(err), true) end end
+    end
+    if v47.finish then local ok,err=pcall(v47.finish);if not ok then record("V4.7 cleanup: "..tostring(err),true) end end
+    settings.CustomCameraFOV = false
+    if v46.syncCamera then v46.syncCamera() end
+    active = false
+    closeDropdown()
+    if ui.cancelKeyCapture then ui.cancelKeyCapture() end
+    testMode = false
+    settings.Aimbot = false
+    settings.Ragebot = false
+    if resetRagebot then resetRagebot() end
+    settings.ESP = false
+    settings.TargetLock = false
+    settings.Fly = false
+    settings.NoClip = false
+    settings["Aimbot V2"] = false
+    selectedTarget = nil
+    selectedRageTarget = nil
+    rageTargetMode = "NONE"
+    rageTargetRevision = rageTargetRevision + 1
+
+    -- Detener primero los eventos y el bucle principal.
+    for _, conn in ipairs(connections) do
+        if conn.Connected then
+            conn:Disconnect()
+        end
+    end
+    clearTable(connections)
+
+    restoreCollisions()
+    stopFly()
+
+    clearHighlights()
+
+    -- El circulo FOV y la ventana son hijos del mismo ScreenGui.
+    gui:Destroy()
+    if _G.RivalsV4Cleanup == cleanup then
+        _G.RivalsV4Cleanup = nil
+    end
+    if _G.PrivateHubV49ClientCleanup == cleanup then _G.PrivateHubV49ClientCleanup = nil end
+end
+_G.RivalsV4Cleanup = cleanup
+_G.PrivateHubV49ClientCleanup = cleanup
+record("V4.9 Client loaded; APIs and server acceptance must be verified in the target game")
