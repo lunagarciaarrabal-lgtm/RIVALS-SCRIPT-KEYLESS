@@ -1,0 +1,223 @@
+
+
+-- PRIVATE GAME ADMIN MENU
+-- Aimbot / ESP / Target Lock / Fly
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+
+local me = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+local enabled = {
+    Aimbot = false,
+    ESP = false,
+    Fly = false,
+    TargetLock = false
+}
+
+local target = nil
+local highlights = {}
+local flySpeed = 65
+
+-- INTERFAZ
+local gui = Instance.new("ScreenGui")
+gui.Name = "PrivateAdminMenu"
+gui.ResetOnSpawn = false
+gui.Parent = me:WaitForChild("PlayerGui")
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(240, 355)
+frame.Position = UDim2.new(0.05, 0, 0.2, 0)
+frame.BackgroundColor3 = Color3.fromRGB(22, 22, 32)
+frame.Active = true
+frame.Draggable = true
+frame.Parent = gui
+
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 12)
+
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 7)
+layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+layout.Parent = frame
+
+local function button(name, callback)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(0.94, 0, 0, 37)
+    b.BackgroundColor3 = Color3.fromRGB(45, 45, 65)
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 13
+    b.Text = name
+    b.Parent = frame
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
+    b.MouseButton1Click:Connect(function()
+        callback(b)
+    end)
+    return b
+end
+
+button("PRIVATE ADMIN MENU", function() end)
+
+local function toggle(name)
+    button(name .. ": OFF", function(b)
+        enabled[name] = not enabled[name]
+        b.Text = name .. (enabled[name] and ": ON" or ": OFF")
+        b.BackgroundColor3 = enabled[name]
+            and Color3.fromRGB(35, 130, 90)
+            or Color3.fromRGB(45, 45, 65)
+    end)
+end
+
+toggle("Aimbot")
+toggle("ESP")
+toggle("TargetLock")
+toggle("Fly")
+
+local function validTarget(p)
+    return p and p ~= me
+        and p.Character
+        and p.Character:FindFirstChild("HumanoidRootPart")
+        and p.Character:FindFirstChildOfClass("Humanoid")
+        and p.Character:FindFirstChildOfClass("Humanoid").Health > 0
+end
+
+local function nearestTarget()
+    local best, distance = nil, math.huge
+    local mouse = UIS:GetMouseLocation()
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if validTarget(p) then
+            local pos, visible = camera:WorldToViewportPoint(
+                p.Character.HumanoidRootPart.Position
+            )
+            if visible then
+                local d = (Vector2.new(pos.X, pos.Y) - mouse).Magnitude
+                if d < distance then
+                    best, distance = p, d
+                end
+            end
+        end
+    end
+    return best
+end
+
+local selected = button("Target: AUTO", function(b)
+    local list = Players:GetPlayers()
+    local options = {}
+    for _, p in ipairs(list) do
+        if p ~= me then table.insert(options, p) end
+    end
+
+    if #options == 0 then
+        target = nil
+        b.Text = "Target: NO PLAYERS"
+        return
+    end
+
+    local index = 0
+    for i, p in ipairs(options) do
+        if p == target then index = i end
+    end
+
+    target = options[(index % #options) + 1]
+    b.Text = "Target: " .. target.DisplayName
+end)
+
+button("CLEAR TARGET", function()
+    target = nil
+    selected.Text = "Target: AUTO"
+end)
+
+-- ESP
+local function updateESP()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= me and p.Character then
+            if enabled.ESP then
+                if not highlights[p] or highlights[p].Parent ~= p.Character then
+                    if highlights[p] then highlights[p]:Destroy() end
+                    local h = Instance.new("Highlight")
+                    h.Name = "AdminESP"
+                    h.FillColor = Color3.fromRGB(255, 65, 85)
+                    h.OutlineColor = Color3.new(1, 1, 1)
+                    h.FillTransparency = 0.55
+                    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                    h.Parent = p.Character
+                    highlights[p] = h
+                end
+            elseif highlights[p] then
+                highlights[p]:Destroy()
+                highlights[p] = nil
+            end
+        end
+    end
+end
+
+-- FLY
+local attachment
+local velocity
+
+local function stopFly()
+    if velocity then velocity:Destroy() velocity = nil end
+    if attachment then attachment:Destroy() attachment = nil end
+end
+
+RunService.RenderStepped:Connect(function()
+    if not camera then camera = workspace.CurrentCamera end
+
+    updateESP()
+
+    local chosen = enabled.TargetLock and target or nearestTarget()
+
+    if enabled.Aimbot and validTarget(chosen) then
+        local head = chosen.Character:FindFirstChild("Head")
+        if head then
+            camera.CFrame = camera.CFrame:Lerp(
+                CFrame.lookAt(camera.CFrame.Position, head.Position),
+                0.22
+            )
+        end
+    end
+
+    local char = me.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+
+    if enabled.Fly and root then
+        if not attachment or attachment.Parent ~= root then
+            stopFly()
+            attachment = Instance.new("Attachment", root)
+            velocity = Instance.new("LinearVelocity")
+            velocity.Attachment0 = attachment
+            velocity.MaxForce = math.huge
+            velocity.VectorVelocity = Vector3.zero
+            velocity.Parent = root
+        end
+
+        local dir = Vector3.zero
+        local cf = camera.CFrame
+
+        if UIS:IsKeyDown(Enum.KeyCode.W) then dir += cf.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.S) then dir -= cf.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.A) then dir -= cf.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.D) then dir += cf.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.yAxis end
+        if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then dir -= Vector3.yAxis end
+
+        velocity.VectorVelocity =
+            dir.Magnitude > 0 and dir.Unit * flySpeed or Vector3.zero
+    else
+        stopFly()
+    end
+end)
+
+Players.PlayerRemoving:Connect(function(p)
+    if highlights[p] then
+        highlights[p]:Destroy()
+        highlights[p] = nil
+    end
+    if target == p then
+        target = nil
+        selected.Text = "Target: AUTO"
+    end
+end)
