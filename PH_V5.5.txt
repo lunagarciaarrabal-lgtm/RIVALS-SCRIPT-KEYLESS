@@ -1,0 +1,1720 @@
+v5.5 REBORN (V1)
+
+
+local Players = game:GetService("Players")
+local Run = game:GetService("RunService")
+local Input = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+local SoundService = game:GetService("SoundService")
+local Http = game:GetService("HttpService")
+local Action = game:GetService("ContextActionService")
+local Tween = game:GetService("TweenService")
+local World = game:GetService("Workspace")
+if not Run:IsClient() or not script or not script:IsA("LocalScript") then
+    warn("Private Hub V1 necesita un LocalScript en StarterPlayerScripts.")
+    return
+end
+local me = Players.LocalPlayer
+local host = me:WaitForChild("PlayerGui")
+while not World.CurrentCamera do Run.RenderStepped:Wait() end
+local NAME = "Private Hub v5.5"
+local prior = host:FindFirstChild(NAME)
+if prior then
+    local exit = prior:FindFirstChild("UnloadV1")
+    if exit and exit:IsA("BindableEvent") then exit:Fire() end
+    if prior.Parent then prior:Destroy() end
+end
+local V,U,CF = Vector3.new,Vector2.new,CFrame.new
+local px,rel,rgb = UDim2.fromOffset,UDim2.fromScale,Color3.fromRGB
+local sin,cos,abs,min,max,rad,pi,floor = math.sin,math.cos,math.abs,math.min,math.max,math.rad,math.pi,math.floor
+local ZERO,UP = V(0,0,0),V(0,1,0)
+local O = V(0,2400,0)
+local start = V(0,0,32)
+local function clamp(n,a,b) return min(b,max(a,n)) end
+local function unit(v) return v.Magnitude>.0001 and v.Unit or ZERO end
+local function flat(v) return V(v.X,0,v.Z) end
+local function hsv(n) return Color3.fromHSV(n/360,.80,1) end
+local function mix(a,b,x) return a+(b-a)*x end
+local function new(kind,parent,name,props)
+    local obj = Instance.new(kind)
+    obj.Name = name
+    for k,v in pairs(props or {}) do obj[k]=v end
+    obj.Parent = parent
+    return obj
+end
+local app = new("ScreenGui",host,NAME,{
+    ResetOnSpawn=false, IgnoreGuiInset=true, DisplayOrder=20,
+    ZIndexBehavior=Enum.ZIndexBehavior.Sibling, AutoLocalize=false,
+})
+local shutdown = new("BindableEvent",app,"UnloadV1")
+local C,D,A,I = {},{},{},{}
+local S = {alive=true,active=false,open=true,mini=false,locked=false,page=1,
+    now=0,t=0,mode="play",yaw=0,pitch=-.14,held={},profiles={},fav={},slot=1,
+    player=me,npc=1,bots={},wp={},wpIndex=1,hits=0,downs=0,damage=0,
+    connections={}}
+local P = {p=start,v=ZERO,on=true,hp=100,safe=start,extra=0,slide=0,elapsed=0,
+    nextDash=0,nextParry=0,parry=0,nextFire=0,nextKnife=0,nextSlide=0,wall=ZERO}
+local camera = World.CurrentCamera
+local function bind(signal,fn,group)
+    local book = group or S.connections
+    local c = signal:Connect(fn)
+    book[#book+1]=c
+    return c
+end
+local function disconnect(book)
+    for i=#book,1,-1 do book[i]:Disconnect() book[i]=nil end
+end
+local function note(msg)
+    S.message=msg
+    S.msgUntil=S.now+3.6
+    if I.status then I.status.Text=msg end
+    if I.toast then I.toast.Text=msg end
+end
+local function visible(o,on) if o and o.Visible~=on then o.Visible=on end end
+local function clear(obj) if obj then obj:Destroy() end end
+local function dot(a,b) return a:Dot(b) end
+local function tint() return C.theme=="Carmín" and rgb(252,53,75) or C.theme=="Cian" and rgb(31,201,245)
+    or C.theme=="Violeta" and rgb(161,108,255) or C.theme=="Ámbar" and rgb(255,157,31) or hsv(C.hue) end
+
+-- Catálogo. Los subcontroles de color, teclas y perfil no aumentan el total.
+local pages={"Main","Combat Lab","Visuals","Movement","World","Camera","Teleports","Configs","Favoritos"}
+local help={
+    "Elige un jugador para observar o un bot para entrenar.",
+    "Clic dispara  /  Clic derecho acuchilla  /  R bloquea al ver la alerta.",
+    "Las marcas solo aparecen sobre los robots que crea esta arena.",
+    "WASD mueve  /  Espacio sube o salta  /  Ctrl baja  /  C desliza.",
+    "Los cambios se restauran al salir. El audio requiere un ID permitido.",
+    "Mueve el ratón para mirar. En cámara libre usa WASD, Espacio y Ctrl.",
+    "Con Click Teleport activo, el clic izquierdo sustituye al disparo.",
+    "Guarda un perfil de sesión o copia su texto para usarlo otro día.",
+    "Marca la estrella de cualquier ajuste para verlo aquí."
+}
+local defs,byKey,counts={},{},{}
+local page,extra=1,false
+local function add(kind,key,label,value,lo,hi,step,suffix,choices)
+    assert(not byKey[key],key)
+    local r={kind=kind,key=key,label=label,page=page,lo=lo,hi=hi,step=step,suffix=suffix or "",options=choices}
+    defs[#defs+1]=r
+    byKey[key]=r
+    if not extra then counts[page]=(counts[page] or 0)+1 end
+    if value~=nil then C[key]=value D[key]=value end
+end
+local function toggle(k,l,on) add("toggle",k,l,on==true) end
+local function action(k,l) add("action",k,l) end
+local function slide(k,l,v,a,b,s,post) add("slide",k,l,v,a,b,s or 1,post) end
+local function choice(k,l,v,options) add("choice",k,l,v,nil,nil,nil,nil,options) end
+local function color(k,l,v) add("color",k,l,v,0,359,1,"°") end
+local function cleanValue(r,v)
+    if type(v)~=type(D[r.key]) then return nil end
+    if r.lo then
+        if v~=v or abs(v)>1e8 then return nil end
+        return clamp(r.lo+floor((v-r.lo)/r.step+.5)*r.step,r.lo,r.hi)
+    end
+    if r.options then
+        for _,w in ipairs(r.options) do if v==w then return v end end
+        return nil
+    end
+    if r.kind=="text" and not (v=="" or (#v<=19 and v:match("^%d+$"))) then return nil end
+    return v
+end
+-- 01–06
+add("selector","players","Player Selector")
+add("selector","robots","NPC Selector")
+action("refresh","Refresh List")
+toggle("spectate","Spectator")
+action("respawn","Reset Character")
+action("panic","Emergency Stop")
+-- 07–18
+page=2
+action("spawnBot","Bot Spawner")
+toggle("lock","Target Lock")
+toggle("assist","Aim Assist")
+slide("smooth","Smoothness",55,0,100,1,"%")
+choice("hitPart","Hit Part","Body",{"Body","Head","Random"})
+toggle("ring","FOV Visible",true)
+slide("radius","FOV Radius",130,20,440,5," px")
+color("ringColor","FOV Color",354)
+toggle("backstab","Backstab",true)
+toggle("parry","Katana Parry",true)
+toggle("counter","Damage Counter",true)
+toggle("oneShot","One Shot Mode")
+-- 19–32
+page=3
+local visualKeys={"box","skeleton","highlight","tag","bar","hpText","distance","headDot","tracer","arrow","map"}
+local visualNames={"Box ESP","Skeleton ESP","Highlights","Name Tags","Health Bar","Health Text",
+    "Distance","Head Dot","Tracers","Direction Arrows","Minimap"}
+local hues={352,190,355,36,142,155,197,47,353,20,340}
+for j,k in ipairs(visualKeys) do toggle(k,visualNames[j],k=="tag" or k=="bar" or k=="map") end
+toggle("independent","Independent Colors",true)
+slide("opacity","Transparency",8,0,95,1,"%")
+slide("range","Max Distance",140,5,320,5," st")
+-- 33–46
+page=4
+toggle("fly","Fly")
+slide("flySpeed","Fly Speed",39,5,120,1," st/s")
+slide("speed","Walk Speed",19,5,55,1," st/s")
+toggle("infinite","Infinite Jump")
+toggle("double","Double Jump",true)
+slide("jump","Jump Power",42,12,100,1)
+toggle("bhop","Bunny Hop")
+toggle("dash","Dash",true)
+slide("dashDist","Dash Distance",13,3,32,1," st")
+toggle("slide","Slide",true)
+slide("gravity","Gravity Changer",100,15,200,5,"%")
+toggle("rescue","Anti Void",true)
+toggle("air","Air Dash",true)
+toggle("wall","Wall Jump",true)
+-- 47–56
+page=5
+toggle("bright","Fullbright")
+toggle("fog","No Fog")
+toggle("shadow","Remove Shadows")
+choice("sky","Custom Sky","Ocaso",{"Ocaso","Noche","Hielo","Natural"})
+slide("hour","Hour Changer",18,0,23.75,.25," h")
+choice("light","Lighting Changer","Neutro",{"Neutro","Cálido","Frío","Noir"})
+choice("texture","Custom Textures","Metal",{"Metal","Slate","Ice","Wood","Concrete"})
+add("text","song","Song Player · ID","")
+slide("volume","Volume Control",35,0,100,1,"%")
+slide("bass","Bass Control",0,-18,10,1," dB")
+-- 57–66
+page=6
+slide("camFov","Custom FOV",74,45,115,1,"°")
+slide("zoom","Camera Zoom",10,4,22,1," st")
+toggle("third","Third Person",true)
+toggle("free","Freecam")
+slide("freeSpeed","Freecam Speed",42,5,115,1," st/s")
+toggle("cross","Custom Crosshair",true)
+color("crossColor","Crosshair Color",172)
+slide("crossSize","Crosshair Size",10,2,36,1," px")
+slide("thick","Crosshair Thickness",2,1,9,1," px")
+slide("gap","Crosshair Gap",5,0,28,1," px")
+-- 67–74
+page=7
+toggle("clickTP","Click Teleport")
+action("savePos","Save Position")
+action("returnPos","Teleport to Saved Position")
+add("selector","wp","Waypoints System")
+toggle("wpShow","Render Waypoints",true)
+action("toSpawn","Teleport to Spawn")
+action("toDeath","Last Death Position")
+toggle("deathShow","Render Last Death Position",true)
+-- 75–90
+page=8
+choice("theme","Custom Theme","Carmín",{"Carmín","Cian","Violeta","Ámbar","Personal"})
+action("save","Save Config")
+action("load","Load Config")
+action("resetCfg","Reset Config")
+toggle("silent","Silent Load")
+add("key","menuKey","Menu Key","K")
+action("bindings","Configurable Keybinds")
+toggle("streamer","Streamer Mode")
+toggle("fps","FPS Counter",true)
+toggle("ping","Ping Counter")
+toggle("runtime","Runtime")
+toggle("fpsGraph","FPS Graph")
+toggle("pingGraph","Ping Graph")
+toggle("boost","FPS Boost")
+action("reset","Reset All")
+action("unload","Unload Script")
+assert(#defs==90,"Catálogo incompleto")
+extra=true
+local keys={{"menuKey","Menú","K"},{"flyKey","Vuelo","F"},{"dashKey","Dash","Q"},{"freeKey","Freecam","V"},
+    {"storeKey","Guardar posición","G"},{"goKey","Volver","H"},{"knifeKey","Parada","R"},{"slideKey","Deslizar","C"}}
+for i=2,#keys do C[keys[i][1]]=keys[i][3] D[keys[i][1]]=keys[i][3] end
+color("hue","Theme Hue",352)
+add("selector","slot","Perfil de sesión")
+action("share","Perfil · exportar o importar")
+page=7
+action("wpSave","Crear o sustituir punto")
+action("wpGo","Ir al punto elegido")
+action("wpDelete","Borrar punto elegido")
+page=5
+action("audio","Reproducir / detener audio")
+page=3
+for j,k in ipairs(visualKeys) do color(k.."Hue",visualNames[j].." · color",hues[j]) end
+page=2
+action("removeBots","Retirar todos los bots")
+page=1
+action("play","Jugar en la arena")
+action("guide","Controles y ayuda")
+
+-- Interfaz. Las filas se crean una sola vez. Cambiar de pestaña solo las recoloca.
+local white=rgb(248,246,247)
+local muted=rgb(170,170,187)
+local panelColor,card,back=rgb(18,18,24),rgb(34,34,43),rgb(12,12,17)
+local bold=Enum.Font.GothamBold
+local function rect(parent,name,x,y,w,h,col,z,round,kind)
+    local o=new(kind or "Frame",parent,name,{Position=px(x,y),Size=px(w,h),
+        BackgroundColor3=col or back,BackgroundTransparency=col and 0 or 1,
+        BorderSizePixel=0,ZIndex=z or 1})
+    if round then new("UICorner",o,"Corner",{CornerRadius=UDim.new(0,round)}) end
+    return o
+end
+local function txt(parent,name,value,x,y,w,h,sz,col,center,z)
+    local o=rect(parent,name,x,y,w,h,nil,z,nil,"TextLabel")
+    o.Font=bold
+    o.TextSize=sz
+    o.TextColor3=col or white
+    o.Text=value
+    o.TextXAlignment=center and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
+    o.TextTruncate=Enum.TextTruncate.AtEnd
+    return o
+end
+local function button(parent,name,value,x,y,w,h,cb,col,z)
+    local b=rect(parent,name,x,y,w,h,col or card,z,6,"TextButton")
+    b.TextColor3=white b.TextSize=13 b.Font=bold b.Text=value
+    b.TextTruncate=Enum.TextTruncate.AtEnd b.AutoButtonColor=true
+    if cb then b.Activated:Connect(cb) end
+    return b
+end
+local function field(parent,name,placeholder,x,y,w,h)
+    local e=rect(parent,name,x,y,w,h,back,4,7,"TextBox")
+    e.TextColor3=white e.PlaceholderColor3=muted e.PlaceholderText=placeholder
+    e.Font=Enum.Font.Gotham e.TextSize=14 e.ClearTextOnFocus=false e.Text=""
+    return e
+end
+local function pointer(p)
+    return p.UserInputType==Enum.UserInputType.MouseButton1 or p.UserInputType==Enum.UserInputType.Touch
+end
+local function scroll(parent,name,x,y,w,h)
+    local o=rect(parent,name,x,y,w,h,nil,2,nil,"ScrollingFrame")
+    o.ScrollBarThickness=4 o.ScrollingDirection=Enum.ScrollingDirection.Y
+    o.CanvasSize=px(0,0) o.ScrollBarImageColor3=tint()
+    return o
+end
+local function animate(o,props)
+    Tween:Create(o,TweenInfo.new(.13,Enum.EasingStyle.Quad,Enum.EasingDirection.Out),props):Play()
+end
+local function anonym(id) return "Player "..tostring(id) end
+local function playerName(pl)
+    if pl==me then return "Tú" end
+    if not pl then return "Sin selección" end
+    if C.streamer then
+        for j,q in ipairs(Players:GetPlayers()) do if q==pl then return anonym(j) end end
+        return "Player"
+    end
+    return "@"..pl.Name
+end
+local function botName(i) return string.format("IB-%02d",i) end
+local function layout()
+    local view=I.full.AbsoluteSize
+    if view.X<5 or view.Y<5 then return end
+    local sc=max(.01,min(1.13,(view.X-14)/780,(view.Y-16)/524))
+    local h=S.mini and 56 or 524
+    I.scale.Scale=sc
+    local mx,my=view.X-sc*780,view.Y-sc*h
+    S.x=clamp(S.x or mx/2,0,mx)
+    S.y=clamp(S.y or my/2,0,my)
+    I.win.Size=px(780,h) I.win.Position=px(floor(S.x),floor(S.y))
+    I.body.Visible=not S.mini I.mini.Text=S.mini and "+" or "−"
+    I.win.Visible=S.open
+    I.open.Visible=not S.open
+    I.lock.Text=S.locked and "FIJO" or "LIBRE"
+end
+local function set(k,v)
+    if C[k]==v then return end
+    C[k]=v
+    if A.changed then A.changed(k) end
+    if I.sync then I.sync() end
+end
+local function closePopup()
+    S.capture=nil
+    if I.modal then clear(I.modal) I.modal=nil end
+end
+local function popup(title,h)
+    closePopup()
+    local shade=rect(I.win,"Modal",0,0,780,524,back,15)
+    shade.BackgroundTransparency=.22 shade.Active=true
+    I.modal=shade
+    local box=rect(shade,"Dialog",151,floor((524-h)/2),478,h,panelColor,16,12)
+    box.Active=true
+    new("UIStroke",box,"Edge",{Color=tint(),Thickness=1})
+    txt(box,"Title",title,18,8,388,36,17)
+    button(box,"Close","×",430,11,30,27,closePopup)
+    return box
+end
+local function pick(title,options,cb)
+    local h=min(419,69+37*#options)
+    local box=popup(title,h)
+    local sc=scroll(box,"Options",15,49,448,h-56)
+    sc.CanvasSize=px(0,#options*37)
+    for i,op in ipairs(options) do
+        button(sc,"Option"..i,op[1],1,(i-1)*37,438,32,function()
+            closePopup()
+            cb(op[2])
+            I.sync()
+        end)
+    end
+end
+function I.guide()
+    local box=popup("Controles  /  IBIS ARENA",390)
+    local lines={
+        "WASD para moverte. Mueve el ratón para mirar.",
+        "Espacio salta o sube. Ctrl baja en vuelo o cámara libre.",
+        "Clic dispara. Clic derecho acuchilla a corta distancia.",
+        "Ataca por detrás para activar Backstab.",
+        C.knifeKey.." bloquea al ver la alerta roja. "..C.slideKey.." desliza. "..C.dashKey.." hace dash.",
+        C.flyKey.." activa el vuelo. "..C.freeKey.." cambia a cámara libre.",
+        C.storeKey.." guarda el lugar. "..C.goKey.." vuelve. "..C.menuKey.." abre y cierra el menú.",
+        "En móvil usa los botones y arrastra a la derecha para mirar.",
+        "F8 para la arena y restaura la vista. Supr cierra todo.",
+        "Los bots se regeneran. Los jugadores reales solo se observan.",
+    }
+    for i,line in ipairs(lines) do txt(box,"Help"..i,line,19,24+i*29,441,27,13,i%2==0 and muted or white) end
+    button(box,"Go","JUGAR",18,338,442,35,function() closePopup() A.play() end,tint())
+end
+function I.keys()
+    local box=popup("Teclas  /  pulsa una para cambiarla",393)
+    for i,row in ipairs(keys) do
+        local y=50+(i-1)*37
+        txt(box,"Name"..i,row[2],18,y,265,30,14)
+        local b
+        b=button(box,"Key"..i,C[row[1]],309,y,148,30,function()
+            if S.capture then S.capture.b.Text=C[S.capture.key] end
+            S.capture={b=b,key=row[1]} b.Text="Pulsa una letra"
+        end)
+    end
+    txt(box,"Hint","Teclas fijas · WASD, Espacio, Ctrl, F8 y Supr",18,350,450,30,12,muted)
+end
+function I.capture(k)
+    if not S.capture then return end
+    if k=="Escape" then closePopup() return end
+    local ref=S.capture
+    if not k:match("^[A-Z]$") or ("WASD"):find(k,1,true) then ref.b.Text="Otra letra" return end
+    for _,r in ipairs(keys) do
+        if C[r[1]]==k and r[1]~=ref.key then ref.b.Text="En uso · otra" return end
+    end
+    C[ref.key]=k ref.b.Text=k S.capture=nil I.sync()
+end
+local function selectOption(r)
+    local opts={}
+    local k=r.key
+    if r.options then
+        for _,v in ipairs(r.options) do opts[#opts+1]={v,v} end
+    elseif k=="players" then
+        for _,v in ipairs(Players:GetPlayers()) do opts[#opts+1]={playerName(v),v} end
+    elseif k=="robots" then
+        if #S.bots==0 then note("Crea un bot en Combat Lab.") return end
+        for i,b in ipairs(S.bots) do opts[i]={botName(i).."  /  "..b.hp.." HP",i} end
+    elseif k=="wp" then
+        for i=1,6 do opts[i]={"P"..i..(S.wp[i] and "  ·  guardado" or "  ·  vacío"),i} end
+    elseif k=="slot" then
+        for i=1,3 do opts[i]={"Perfil "..i..(S.profiles[i] and "  ·  guardado" or "  ·  vacío"),i} end
+    end
+    pick(r.label,opts,function(v)
+        if k=="players" then S.player=v if C.spectate then A.mode("watch") end
+        elseif k=="robots" then S.npc=v
+        elseif k=="wp" then S.wpIndex=v
+        elseif k=="slot" then S.slot=v
+        else set(k,v) end
+    end)
+end
+local function displayChoice(r)
+    local k=r.key
+    if k=="players" then return playerName(S.player) end
+    if k=="robots" then return S.bots[S.npc] and botName(S.npc) or "Sin bots" end
+    if k=="wp" then return "P"..S.wpIndex..(S.wp[S.wpIndex] and " · usado" or " · libre") end
+    if k=="slot" then return "Perfil "..S.slot end
+    return tostring(C[k])
+end
+local function adjust(p)
+    local g=S.drag
+    if not g then return end
+    if g.r then
+        local r=g.r
+        local t=clamp((p.Position.X-r.rail.AbsolutePosition.X)/max(1,r.rail.AbsoluteSize.X),0,1)
+        set(r.key,cleanValue(r,mix(r.lo,r.hi,t)))
+    else
+        S.x=p.Position.X+g.x S.y=p.Position.Y+g.y layout()
+    end
+end
+function I.release()
+    S.drag=nil
+    I.scroll.ScrollingEnabled=true
+end
+function I.arrange(reset)
+    local n=0
+    local q=I.search.Text:lower()
+    for _,r in ipairs(defs) do
+        local show
+        if q~="" then show=(r.label:lower():find(q,1,true)~=nil)
+        else show=r.page==S.page or (S.page==9 and S.fav[r.key]==true) end
+        r.box.Visible=show
+        if show then
+            r.box.Position=px((n%2)*294,52*floor(n/2)+1)
+            n=n+1
+        end
+    end
+    I.scroll.CanvasSize=px(0,math.ceil(n/2)*52+3)
+    if reset then I.scroll.CanvasPosition=U(0,0) end
+    I.none.Visible=n==0
+    I.heading.Text=q~="" and ("Resultados   /   "..n) or pages[S.page]
+    I.help.Text=q~="" and "Busca en las ocho pestañas." or help[S.page]
+    I.sync()
+end
+function I.sync()
+    local c=tint()
+    if I.search.Text=="" then
+        if S.page==2 then I.help.Text="Clic dispara  /  Clic derecho acuchilla  /  "..C.knifeKey.." bloquea al ver la alerta." end
+        if S.page==4 then I.help.Text="WASD mueve  /  Espacio sube o salta  /  Ctrl baja  /  "..C.slideKey.." desliza." end
+    end
+    I.accent.BackgroundColor3=c I.run.BackgroundColor3=c
+    I.scroll.ScrollBarImageColor3=c
+    I.run.Text=S.mode=="watch" and "OBSERVAR" or "JUGAR"
+    I.open.Text="PH  ·  "..C.menuKey
+    I.hot.Text=C.menuKey.."  Menú      F8  Parar      Supr  Salir"
+    for j,b in ipairs(I.nav) do
+        b.BackgroundColor3=(j==S.page and c or back)
+        b.TextColor3=(j==S.page and white or muted)
+    end
+    for _,r in ipairs(defs) do
+        if r.box.Visible then
+            local v=C[r.key]
+            r.star.TextColor3=S.fav[r.key] and rgb(255,195,57) or rgb(126,126,150)
+            if r.lo then
+                r.fill.Size=UDim2.new((v-r.lo)/(r.hi-r.lo),0,1,0)
+                local ink=r.kind=="color" and hsv(v) or c
+                r.fill.BackgroundColor3=ink r.knob.BackgroundColor3=ink
+                r.value.Text=string.format("%g",v)..r.suffix
+                if r.key=="hour" then r.value.Text=string.format("%02d:%02d",floor(v),floor(60*(v%1)+.5)) end
+            elseif r.kind=="toggle" then
+                r.b.Text=v and "ON" or "OFF"
+                r.b.BackgroundColor3=v and c or rgb(49,49,61)
+                r.b.TextColor3=v and white or muted
+            elseif r.kind=="choice" or r.kind=="selector" or r.kind=="key" then
+                r.b.Text=displayChoice(r).."  ›"
+            elseif r.kind=="text" and not r.b:IsFocused() then r.b.Text=v end
+        end
+    end
+end
+function I.openMenu(open)
+    if open and not S.active then A.start() end
+    closePopup() I.release()
+    if not open and I.search:IsFocused() then I.search:ReleaseFocus() end
+    S.open=open S.mini=false S.held={} S.lookTouch=nil
+    layout() I.sync()
+    if A.mouse then A.mouse() end
+end
+local function activate(r)
+    local k=r.key
+    if r.kind=="action" then A[k]()
+    elseif r.kind=="toggle" then set(k,not C[k])
+    elseif r.kind=="key" then I.keys()
+    else selectOption(r) end
+    if S.alive then I.sync() end
+end
+local function row(r)
+    local k=r.key
+    local base=rect(I.scroll,"Row_"..k,0,0,286,46,panelColor,1,7)
+    r.box=base
+    r.star=button(base,"Favorite_"..k,"★",2,4,26,38,function()
+        S.fav[k]=not S.fav[k] I.arrange(false)
+    end,panelColor,3)
+    r.star.TextSize=16
+    if r.lo then
+        txt(base,"Title",r.label,30,1,177,23,12)
+        r.value=txt(base,"Value","",205,1,73,23,12,white,true)
+        local b=button(base,"Ctl_"..k,"",30,21,245,24,nil,panelColor,2)
+        b.AutoButtonColor=false b.Active=true
+        r.rail=rect(b,"Track",4,9,237,5,card,2,3)
+        r.fill=rect(r.rail,"Fill",0,0,1,5,tint(),2,3)
+        r.knob=rect(r.fill,"Knob",0,0,12,12,tint(),3,6)
+        r.knob.Position=UDim2.new(1,-6,.5,-6)
+        b.InputBegan:Connect(function(p)
+            if not pointer(p) or S.drag then return end
+            I.scroll.ScrollingEnabled=false
+            S.drag={source=p,r=r} adjust(p)
+        end)
+        r.b=b
+    elseif r.kind=="text" then
+        txt(base,"Title",r.label,30,0,130,46,12)
+        r.b=field(base,"Ctl_"..k,"Audio ID",145,7,131,32)
+        r.b.FocusLost:Connect(function()
+            local v=cleanValue(r,r.b.Text:gsub("%s",""))
+            if not v then note("Escribe solo el ID numérico del audio.") r.b.Text=C.song
+            else set(k,v) end
+        end)
+    elseif r.kind=="action" then
+        local strong=k=="panic" or k=="unload"
+        r.b=button(base,"Ctl_"..k,r.label,29,6,249,34,function() activate(r) end,strong and rgb(144,26,47) or card)
+    else
+        local w=r.kind=="toggle" and 57 or 112
+        local hit=button(base,"Label_"..k,"",27,0,250-w,46,function() activate(r) end,panelColor)
+        txt(hit,"Title",r.label,3,0,245-w,46,12)
+        r.b=button(base,"Ctl_"..k,"",276-w,8,w,30,function() activate(r) end,card,2)
+        r.b.TextSize=12
+    end
+end
+
+local function buildUI()
+    I.full=rect(app,"Viewport",0,0,1,1,nil,1)
+    I.full.Size=rel(1,1)
+    I.hud=rect(I.full,"HUD",0,0,1,1,nil,2) I.hud.Size=rel(1,1)
+    I.win=rect(I.full,"Private Hub V1",0,0,780,524,back,8,13)
+    I.win.Active=true
+    I.scale=new("UIScale",I.win,"Scale",{Scale=1})
+    new("UIStroke",I.win,"Outline",{Thickness=1,Color=rgb(75,63,75)})
+    local head=rect(I.win,"Drag",0,0,371,56,nil,2) head.Active=true
+    head.InputBegan:Connect(function(p)
+        if not pointer(p) or S.locked or S.drag then return end
+        S.drag={source=p,x=(S.x or 0)-p.Position.X,y=(S.y or 0)-p.Position.Y}
+    end)
+    -- Ibis rojo en pixel art
+    local pixels={"  r","   rrr","r   rrrr"," rrr rrrr","  rrr rrrr    www","r  rrr rrrr  wwwrr"," rrr rrrrrr www  rr","   rrrrrrrwww      r","      rwww         r","    wwrrr","  rrrr"," rr"}
+    for i,line in ipairs(pixels) do
+        for j=1,#line do local a=line:sub(j,j)
+            if a~=" " then rect(head,"Ibis",13+2*j,14+2*i,2,2,a=="r" and rgb(255,45,68) or white,2) end
+        end
+    end
+    txt(head,"Brand","PRIVATE HUB",67,4,162,28,21)
+    txt(head,"Edition","IBISHUB    /    V1    REBORN",68,29,220,17,10,muted)
+    I.accent=rect(I.win,"Stripe",16,54,132,2,tint())
+    I.search=field(I.win,"Search","Buscar una función",370,11,220,32)
+    I.search.BackgroundColor3=panelColor
+    I.lock=button(I.win,"Lock","LIBRE",601,11,73,32,function()
+        S.locked=not S.locked layout()
+    end)
+    I.mini=button(I.win,"Minimize","−",683,11,34,32,function()
+        S.mini=not S.mini layout()
+    end)
+    button(I.win,"Hide","×",725,11,39,32,function() I.openMenu(false) end,rgb(152,29,50)).TextSize=19
+    I.body=rect(I.win,"Body",0,56,780,468)
+    I.nav={}
+    for j,title in ipairs(pages) do
+        local function go()
+            S.page=j I.search.Text="" I.arrange(true)
+            I.scroll.Position=px(182,85)
+            animate(I.scroll,{Position=px(174,85)})
+        end
+        local b=button(I.body,"Tab"..j,"",11,12+(j-1)*44,145,38,go,back)
+        txt(b,"No",j==9 and "★" or ("0"..j),9,0,24,38,11,rgb(214,200,210),true)
+        txt(b,"Page",title,39,0,106,38,13)
+        I.nav[j]=b
+    end
+    I.heading=txt(I.body,"Page","",175,12,400,34,24)
+    I.help=txt(I.body,"Info","",175,49,585,25,13,muted)
+    I.hot=txt(I.body,"Shortcuts","",485,14,273,27,12,muted,true)
+    I.scroll=scroll(I.body,"Controls",174,85,593,319)
+    I.none=txt(I.body,"None","Sin resultados. Elige otra pestaña o añade una estrella.",175,154,562,50,14,muted,true)
+    for _,r in ipairs(defs) do row(r) end
+    rect(I.body,"Line",11,412,752,1,card)
+    I.run=button(I.body,"Run","JUGAR",11,422,146,36,function() A.play() end,tint())
+    I.status=txt(I.body,"Status","Entra en la arena o abre Controles y ayuda.",173,420,484,40,13,muted)
+    button(I.body,"Stop","F8  STOP",662,422,100,36,function() A.panic() end,rgb(122,22,44))
+    I.open=button(I.full,"Open","PH",12,65,84,38,function() I.openMenu(true) end,back,7)
+    I.toast=txt(I.full,"Notice","",0,0,460,36,14,white,true,6)
+    I.toast.Position=UDim2.new(.5,-230,.78,0) I.toast.TextStrokeTransparency=.3
+    I.toast.Visible=false
+    I.search:GetPropertyChangedSignal("Text"):Connect(function() I.arrange(true) end)
+    bind(I.full:GetPropertyChangedSignal("AbsoluteSize"),function() I.release() layout() end)
+    I.arrange(true) layout()
+end
+
+-- Ajustes y validación de perfiles. Solo se admiten valores de este catálogo.
+local function serialize()
+    local state={v=1,options={},stars={}}
+    for k in pairs(D) do state.options[k]=C[k] end
+    state.options.free=false state.options.spectate=false
+    for _,r in ipairs(defs) do if S.fav[r.key] then table.insert(state.stars,r.key) end end
+    return Http:JSONEncode(state)
+end
+local function readProfile(code)
+    if type(code)~="string" or #code>12000 then return false end
+    local ok,record=pcall(function() return Http:JSONDecode(code) end)
+    if not ok or type(record)~="table" or record.v~=1 or type(record.options)~="table" then return false end
+    local options,stars,used={},{},{}
+    for k,v in pairs(D) do
+        local a=record.options[k]
+        if a==nil then a=v end
+        if byKey[k] then a=cleanValue(byKey[k],a) end
+        if a==nil then return false end
+        options[k]=a
+    end
+    for _,entry in ipairs(keys) do
+        local q=options[entry[1]]
+        if type(q)~="string" or not q:match("^[A-Z]$") or ("WASD"):find(q,1,true) or used[q] then return false end
+        used[q]=true
+    end
+    if type(record.stars)=="table" then
+        for _,k in ipairs(record.stars) do if byKey[k] then stars[k]=true end end
+    end
+    options.spectate=false options.free=false
+    if options.infinite then options.double=false end
+    for k,v in pairs(options) do C[k]=v end
+    S.fav=stars
+    return true
+end
+local function keySlot(n) return "PrivateHubV1Slot"..n end
+for i=1,3 do S.profiles[i]=host:GetAttribute(keySlot(i)) end
+readProfile(S.profiles[1] or script:GetAttribute("ProfileJSON"))
+function A.save()
+    S.profiles[S.slot]=serialize()
+    host:SetAttribute(keySlot(S.slot),S.profiles[S.slot])
+    note("Perfil "..S.slot.." guardado para esta sesión.")
+end
+function A.load()
+    if not readProfile(S.profiles[S.slot]) then note("Perfil vacío o no válido.") return end
+    A.apply()
+    note("Perfil "..S.slot.." cargado.")
+end
+function A.share()
+    local box=popup("Perfil de texto",280)
+    local boxText=field(box,"Profile","Pega un perfil",21,91,434,110)
+    boxText.MultiLine=true boxText.TextWrapped=true boxText.TextSize=11
+    boxText.Text=serialize()
+    txt(box,"Hint","Copia todo con Ctrl+A y Ctrl+C. Pega otro texto para importar.",20,49,440,28,12,muted)
+    button(box,"Export","Seleccionar todo",20,220,205,36,function()
+        boxText:CaptureFocus() boxText.CursorPosition=#boxText.Text+1 boxText.SelectionStart=1
+    end)
+    button(box,"Import","Aplicar perfil",236,220,219,36,function()
+        if not readProfile(boxText.Text) then note("Perfil inválido. Los ajustes siguen igual.") return end
+        closePopup() A.apply() note("Perfil aplicado. Usa Save Config para guardarlo.")
+    end,tint())
+end
+function A.guide() I.guide() end
+function A.bindings() I.keys() end
+function A.refresh()
+    if not S.player or S.player.Parent~=Players then S.player=me end
+    S.npc=clamp(S.npc,1,max(1,#S.bots))
+    note(#Players:GetPlayers().." jugadores   /   "..#S.bots.." bots de la arena")
+    I.sync()
+end
+
+-- Mundo. Todas las posiciones de juego son relativas al centro de la arena.
+local function part(parent,name,sz,cf,color,material)
+    return new("Part",parent,name,{Anchored=true,CanCollide=false,CanQuery=false,CanTouch=false,
+        Size=sz,CFrame=cf,Color=color,Material=material or Enum.Material.SmoothPlastic,
+        TopSurface=Enum.SurfaceType.Smooth,BottomSurface=Enum.SurfaceType.Smooth})
+end
+local neon=Enum.Material.Neon
+local function block(parent,name,x,y,z,w,h,d,c,mat)
+    return part(parent,name,V(w,h,d),CF(O+V(x,y,z)),c,mat)
+end
+local function beam(parent,name,a,b,w,col)
+    return part(parent,name,V(w,w,(b-a).Magnitude),CFrame.lookAt(O+(a+b)*.5,O+b),col,neon)
+end
+local function buildWorld()
+    local base=new("Folder",World,"IbisArena_"..me.UserId)
+    S.base=base S.solid={} S.surfaces={} S.skyline={} S.deco={}
+    local function surface(name,x,y,z,w,h,d,c)
+        local a=block(base,name,x,y,z,w,h,d,c)
+        S.surfaces[#S.surfaces+1]=a
+        return a
+    end
+    local tone=rgb(43,41,57)
+    surface("Plataforma",0,-1,0,124,2,124,rgb(37,34,49))
+    for j=-60,60,6 do
+        local c=abs(j)==60 and rgb(255,32,63) or rgb(77,59,86)
+        local a=block(base,"X",j,.014,0,.065,.028,120,c,neon)
+        local b=block(base,"Z",0,.014,j,120,.028,.065,c,neon)
+        if abs(j)<60 then table.insert(S.deco,a) table.insert(S.deco,b) end
+    end
+    for j=0,31 do
+        local q=2*pi*j/32
+        beam(base,"Ring",V(12*cos(q),.09,12*sin(q)),V(12*cos(q+pi/16),.09,12*sin(q+pi/16)),.15,rgb(245,55,78))
+    end
+    local function wall(x,z,w,d,h)
+        table.insert(S.solid,{x=x,z=z,w=w*.5,d=d*.5,h=h})
+        surface("Bloque",x,h*.5,z,w,h,d,tone)
+        block(base,"Ribete",x,h+.065,z,w+.03,.13,d+.03,rgb(177,29,60),neon)
+        for _,sign in ipairs({-1,1}) do
+            block(base,"Luz",x+sign*(w*.5-.3),h*.5,z+d*.5+.03,.15,h*.88,.06,rgb(244,49,80),neon)
+        end
+    end
+    for _,q in ipairs({1,-1}) do
+        wall(42*q,0,4,36,12) wall(27*q,35,12,5,4) wall(25*q,-32,7,9,7)
+        wall(14*q,-47,14,4,10) wall(q*32,20,6,6,3)
+    end
+    for j=1,56 do
+        local a=j*2*pi/56
+        local y=12+((j*37)%57)
+        local building=block(base,"Skyline",144*cos(a),y*.5-10,144*sin(a),15,y,15,tone)
+        table.insert(S.skyline,building)
+        local cap=block(base,"Roof",144*cos(a),y-10,144*sin(a),15,.38,15,white,neon)
+        table.insert(S.skyline,cap)
+    end
+    S.sun=block(base,"Sun",0,46,-111,.5,39,39,white,neon)
+    S.sun.Shape=Enum.PartType.Cylinder
+    S.sun.CFrame=CF(O+V(0,46,-111))*CFrame.Angles(0,pi/2,0)
+    local f=block(base,"Punto inicial",0,.08,32,5,.12,5,rgb(61,201,218),neon)
+    f.Transparency=.52
+    S.pointer=block(base,"Click",0,0,0,.16,.16,.16,white,neon)
+    S.pointer.Transparency=1
+    S.filter=new("ColorCorrectionEffect",Lighting,"PH_Grade",{})
+    S.sound=new("Sound",SoundService,"IBIS_Audio",{Looped=true,Volume=C.volume/100})
+    S.eq=new("EqualizerSoundEffect",S.sound,"Tone",{LowGain=C.bass})
+    S.sound.Loaded:Connect(function() if S.active and S.audio then note("Audio cargado.") end end)
+end
+local palette={
+    ["Ocaso"]={rgb(28,16,42),rgb(255,51,75),rgb(255,115,74),rgb(117,64,92)},
+    ["Noche"]={rgb(10,15,36),rgb(124,76,254),rgb(173,164,255),rgb(61,55,109)},
+    ["Hielo"]={rgb(47,77,104),rgb(40,209,240),rgb(181,240,255),rgb(132,163,195)}
+}
+local lightingProps={"Ambient","OutdoorAmbient","Brightness","FogStart","FogEnd","FogColor","GlobalShadows","ClockTime"}
+local function snapshot()
+    S.before={}
+    for _,k in ipairs(lightingProps) do S.before[k]=Lighting[k] end
+    S.before.mouse=Input.MouseBehavior S.before.icon=Input.MouseIconEnabled
+    S.before.cameras={}
+end
+local function originalCamera()
+    if not S.before then return end
+    for cam,p in pairs(S.before.cameras) do
+        if cam.Parent then
+            cam.FieldOfView=p.fov cam.CFrame=p.cf cam.Focus=p.focus
+            if p.subject and p.subject.Parent then cam.CameraSubject=p.subject
+            elseif me.Character then
+                local hum=me.Character:FindFirstChildOfClass("Humanoid")
+                if hum then cam.CameraSubject=hum end
+            end
+            cam.CameraType=p.style
+        end
+    end
+end
+local function restore()
+    if not S.before then return end
+    originalCamera()
+    Input.MouseBehavior=S.before.mouse Input.MouseIconEnabled=S.before.icon
+    for _,k in ipairs(lightingProps) do Lighting[k]=S.before[k] end
+    S.before=nil
+end
+function A.world()
+    if not S.active or not S.sun then return end
+    local pal=palette[C.sky]
+    S.sun.Transparency=pal and 0 or 1
+    if pal then S.sun.Color=pal[3] end
+    for j,obj in ipairs(S.skyline) do
+        obj.Transparency=(pal and not C.boost) and 0 or 1
+        if pal then obj.Color=pal[j%2==0 and 2 or 1] end
+    end
+    for _,obj in ipairs(S.deco) do obj.Transparency=C.boost and 1 or 0 end
+    for _,obj in ipairs(S.surfaces) do obj.Material=Enum.Material[C.texture] end
+    Lighting.ClockTime=C.hour
+    Lighting.GlobalShadows=not (C.shadow or C.boost)
+    Lighting.Ambient=C.bright and white or (pal and pal[4] or S.before.Ambient)
+    Lighting.OutdoorAmbient=C.bright and white or (pal and pal[4] or S.before.OutdoorAmbient)
+    Lighting.Brightness=C.bright and 3.8 or 2
+    Lighting.FogStart=C.fog and 99999 or 80
+    Lighting.FogEnd=C.fog and 100000 or 236
+    Lighting.FogColor=pal and pal[4] or S.before.FogColor
+    S.filter.TintColor=C.light=="Cálido" and rgb(255,203,159) or C.light=="Frío" and rgb(177,215,255) or rgb(255,255,255)
+    S.filter.Saturation=C.light=="Noir" and -1 or .03
+    S.filter.Contrast=C.light=="Noir" and .18 or 0
+    S.sound.Volume=C.volume/100 S.eq.LowGain=C.bass
+end
+function A.audio()
+    if not S.active then A.start() end
+    if S.audio then
+        S.sound:Stop() S.audio=false note("Audio detenido.") return
+    end
+    if not C.song:match("^%d+$") then note("Primero escribe el ID en Song Player.") return end
+    S.sound.SoundId="rbxassetid://"..C.song S.audio=true
+    S.sound:Play() S.audioAt=S.now
+    note("Cargando audio…")
+end
+-- Robot de entrenamiento articulado.
+local function rig(name,col)
+    local model=new("Model",S.base,name)
+    local a={model=model,parts={}}
+    local armor=rgb(61,65,84)
+    local function piece(n,x,y,z,w,h,d,c,mat)
+        local obj=block(model,n,x,y,z,w,h,d,c,mat)
+        table.insert(a.parts,{o=obj,p=CF(x,y,z),sign=n=="L" and 1 or n=="R" and -1 or 0})
+    end
+    piece("Torso",0,2.77,0,2,1.93,1.05,armor)
+    piece("Luz",0,3,-.56,1.5,.19,.09,col,neon)
+    piece("Cabeza",0,4.52,0,1.55,1.38,1.34,rgb(178,181,203))
+    piece("Visor",0,4.57,-.7,1.39,.38,.1,col,neon)
+    piece("Antena",.61,5.28,0,.12,.43,.13,col,neon)
+    for _,s in ipairs({-1,1}) do
+        piece("Brazo",s*1.35,2.85,0,.56,1.73,.79,col)
+        piece(s==-1 and "L" or "R",s*.55,.95,0,.86,1.81,.95,armor)
+        piece("Hombrera",s*1.35,3.54,0,.71,.42,.9,rgb(221,220,232))
+    end
+    return a
+end
+local function pose(r,p,dir,walk,short)
+    local cf=CFrame.lookAt(O+p,O+p+dir)
+    for _,q in ipairs(r.parts) do
+        local localCF=q.p
+        if q.sign~=0 then localCF=localCF*CFrame.Angles(walk*q.sign,0,0) end
+        if short then localCF=CF(0,-.8,0)*localCF*CFrame.Angles(-.42,0,0) end
+        q.o.CFrame=cf*localCF
+    end
+end
+local function rayBox(o,d,c,half)
+    local lo,hi=0,999
+    for _,k in ipairs({"X","Y","Z"}) do
+        local q,v=o[k]-c[k],d[k]
+        if abs(v)<.00001 then
+            if abs(q)>half[k] then return nil end
+        else
+            local a,b=(-half[k]-q)/v,(half[k]-q)/v
+            lo=max(lo,min(a,b)) hi=min(hi,max(a,b))
+            if lo>hi then return nil end
+        end
+    end
+    return lo
+end
+local function barrier(o,d)
+    local t,ob=999,nil
+    for _,b in ipairs(S.solid) do
+        local q=rayBox(o,d,V(b.x,b.h/2,b.z),V(b.w,b.h/2,b.d))
+        if q and q<t then t=q ob=b end
+    end
+    return t,ob
+end
+local function height(x,z)
+    if max(abs(x),abs(z))>62 then return -999 end
+    local y=0
+    for _,b in ipairs(S.solid) do
+        if abs(x-b.x)<=b.w+.79 and abs(z-b.z)<=b.d+.79 then y=max(y,b.h) end
+    end
+    return y
+end
+local function place(p)
+    local x,z=clamp(p.X,-60.9,60.9),clamp(p.Z,-60.9,60.9)
+    P.p=V(x,max(height(x,z),p.Y),z) P.v=ZERO
+    P.on=P.p.Y<=height(x,z)+.01 P.extra=0 P.slide=0 P.dashUntil=0
+    P.wall=ZERO P.wallAt=-4
+    if P.on then P.safe=P.p end
+end
+
+-- Movimiento del robot local, con simulación en pasos pequeños.
+local function facing()
+    return V(sin(S.yaw),0,-cos(S.yaw))
+end
+local function forward()
+    return facing()*cos(S.pitch)+UP*sin(S.pitch)
+end
+local function axis(k) return S.held[k] and 1 or 0 end
+local function wish()
+    local f=facing()
+    return unit(f*(axis("W")-axis("S"))+V(-f.Z,0,f.X)*(axis("D")-axis("A")))
+end
+local function moveDir()
+    local v=wish() return v.Magnitude>.01 and v or facing()
+end
+function A.jump()
+    if C.fly then return end
+    if P.on then
+        P.v=flat(P.v)+UP*C.jump P.extra=0
+    elseif C.wall and S.t-(P.wallAt or -3)<.18 and P.wall.Magnitude>.5 then
+        P.v=P.wall*28+UP*C.jump P.wallAt=-4 P.kick=S.t+.23 P.extra=0
+    elseif C.infinite or (C.double and P.extra<1) then
+        P.v=flat(P.v)+UP*C.jump P.extra=P.extra+1
+    else return end
+    P.on=false P.slide=0
+end
+function A.dashNow()
+    if C.fly or S.t<P.nextDash then return end
+    if (P.on and not C.dash) or (not P.on and not C.air) then return end
+    P.dashUntil=S.t+.15 P.dashVec=moveDir()*C.dashDist/.15 P.nextDash=S.t+.68
+end
+function A.slideNow()
+    if not C.slide or C.fly or not P.on or S.t<P.nextSlide then return end
+    P.slide=S.t+.48 P.nextSlide=S.t+.85 P.slideDir=moveDir()
+end
+function A.respawn()
+    if not S.active then A.start() end
+    A.mode("play")
+    place(start)
+    P.hp=100 P.parry=0 P.nextFire=0 P.nextKnife=0 P.nextDash=0 P.nextParry=0 P.nextSlide=0
+    P.kick=0 S.yaw=0 S.pitch=-.14 S.danger=nil P.invulnerable=S.t+1.5
+    for _,b in ipairs(S.bots) do b.wind=nil end
+    note("Robot restaurado en el punto inicial.")
+end
+local function fall()
+    S.death=P.safe
+    A.respawn()
+    note("Has caído. Se marcó el último suelo firme.")
+end
+local function tickBody(dt)
+    local dir=wish()
+    if C.fly then
+        P.on=false P.v=unit(dir+UP*(axis("Space")-axis("LeftControl")))*C.flySpeed
+    else
+        if C.bhop and P.on and S.held.Space then A.jump() end
+        local h=dir*C.speed
+        if S.t<(P.kick or 0) then h=flat(P.v) end
+        if P.slide>S.t then h=P.slideDir*C.speed*(1.3+(P.slide-S.t)*1.8) end
+        if (P.dashUntil or 0)>S.t then h=P.dashVec end
+        P.v=h+UP*(P.v.Y-123*C.gravity*.01*dt)
+    end
+    local prev=P.p
+    local p=prev+P.v*dt
+    local x,z=clamp(p.X,-80,80),clamp(p.Z,-80,80)
+    for _,b in ipairs(S.solid) do
+        if prev.Y<b.h-.01 and prev.Y>=-1 then
+            local dx,dz=x-b.x,z-b.z
+            local limX,limZ=b.w+.79,b.d+.79
+            if abs(dx)<limX and abs(dz)<limZ then
+                if limX-abs(dx)<limZ-abs(dz) then
+                    local sign=dx>=0 and 1 or -1
+                    x=b.x+sign*(limX+.002) P.wall=V(sign,0,0)
+                else
+                    local sign=dz>=0 and 1 or -1
+                    z=b.z+sign*(limZ+.002) P.wall=V(0,0,sign)
+                end
+                P.wallAt=S.t
+            end
+        end
+    end
+    local ground=height(x,z)
+    local y=min(86,p.Y)
+    if y<=ground and prev.Y>=ground-.02 and P.v.Y<=0 then
+        y=ground P.v=flat(P.v) P.on=true P.extra=0
+    else P.on=false end
+    if C.fly then y=max(y,ground) end
+    P.p=V(x,y,z)
+    if P.on and max(abs(x),abs(z))<60 then P.safe=P.p end
+    if y< -8 and C.rescue then place(P.safe) note("Anti Void · último suelo firme")
+    elseif y< -26 then fall() end
+    P.elapsed=P.elapsed+flat(P.v).Magnitude*dt
+end
+local function visit(p)
+    if not p then note("Todavía no hay una posición guardada.") return end
+    A.mode("play") place(p) note("Posición recuperada.")
+end
+function A.savePos()
+    if S.active and P.p.Y>=0 then S.saved=P.p note("Posición guardada.") end
+end
+function A.returnPos() visit(S.saved) end
+function A.toSpawn() visit(start) end
+function A.toDeath() visit(S.death) end
+function A.wpGo() visit(S.wp[S.wpIndex]) end
+function A.wpSave()
+    if P.p.Y<0 then return end
+    S.wp[S.wpIndex]=P.p note("P"..S.wpIndex.." guardado.")
+end
+function A.wpDelete() S.wp[S.wpIndex]=nil note("Punto borrado.") end
+local function aimPoint()
+    local o,d=S.eye,S.look
+    if not o then return nil end
+    local t,b=barrier(o,d)
+    if d.Y<-.00001 then t=min(t,-o.Y/d.Y) end
+    if t<0 or t>300 then return nil end
+    local p=o+d*t
+    if max(abs(p.X),abs(p.Z))>62 then return nil end
+    if b and p.Y>=b.h-.02 then return V(p.X,b.h,p.Z) end
+    if p.Y>.1 then return nil end
+    return V(p.X,0,p.Z)
+end
+function A.goClick()
+    if S.open or S.mode~="play" then return end
+    if C.clickTP then
+        local p=aimPoint()
+        if p then visit(p) else note("Apunta al suelo o a una plataforma.") end
+    else A.fire() end
+end
+
+-- Combate. Las únicas entidades que pueden recibir impactos son los robots de S.bots.
+local anchors={V(0,0,4),V(-12,0,-9),V(14,0,-5),V(1,0,-21),V(17,0,18),V(-23,0,13),V(25,0,-17),V(-25,0,-23)}
+local function spawn()
+    if #S.bots>=#anchors then note("Máximo de ocho robots.") return end
+    local i=#S.bots+1
+    local b=rig(botName(i),i%2==1 and rgb(252,52,79) or rgb(245,136,54))
+    b.id=i b.home=anchors[i] b.p=b.home b.hp=100 b.dir=V(0,0,1) b.next=S.t+1
+    b.outline=new("Highlight",b.model,"Highlight",{Adornee=b.model,Enabled=false,
+        DepthMode=Enum.HighlightDepthMode.Occluded})
+    S.bots[i]=b
+    A.makeOverlay(b)
+    pose(b,b.p,b.dir,0,false)
+end
+function A.spawnBot()
+    if not S.active then A.start() end
+    local n=#S.bots spawn()
+    if #S.bots>n then S.npc=#S.bots note("Nuevo bot seleccionado · "..botName(S.npc)) end
+end
+function A.removeBots()
+    for _,b in ipairs(S.bots) do clear(b.model) clear(b.ui.root) clear(b.ui.dot) end
+    S.bots={} S.npc=1 S.target=nil S.danger=nil
+    note("Arena despejada.")
+end
+local function strike(b,dmg,reason)
+    if b.hp<=0 then return end
+    local amount=min(b.hp,C.oneShot and b.hp or dmg)
+    S.damage=S.damage+amount S.hits=S.hits+1
+    b.hp=b.hp-amount b.flash=S.t+.14
+    S.feedback=reason.."    −"..amount S.feedbackEnd=S.t+.49
+    if b.hp==0 then
+        b.wind=nil b.respawn=S.t+2.7 b.model.Parent=nil S.downs=S.downs+1
+        b.ui.root.Visible=false b.ui.dot.Visible=false
+    end
+end
+function A.fire()
+    if S.t<P.nextFire or not S.eye or S.mode~="play" then return end
+    P.nextFire=S.t+.165
+    local best=barrier(S.eye,S.look)
+    local winner,isHead
+    for _,b in ipairs(S.bots) do
+        if b.hp>0 then
+            for j=1,2 do
+                local o=b.p+UP*(j==1 and 4.52 or 2.1)
+                local hit=rayBox(S.eye,S.look,o,j==1 and V(.83,.71,.83) or V(1.48,1.81,.68))
+                if hit and hit<best then best=hit winner=b isHead=j==1 end
+            end
+        end
+    end
+    if winner then strike(winner,isHead and 60 or 34,isHead and "HEAD" or "HIT") end
+    S.shot=S.t+.075
+end
+function A.knife()
+    if S.t<P.nextKnife or S.mode~="play" then return end
+    P.nextKnife=S.t+.55 S.slash=S.t+.24
+    local best,d=nil,6.1
+    for _,b in ipairs(S.bots) do
+        local diff=b.p-P.p
+        if b.hp>0 and diff.Magnitude<d and dot(unit(flat(diff)),facing())>.24 then best=b d=diff.Magnitude end
+    end
+    if not best then note("Acércate y mira al bot para usar el cuchillo.") return end
+    local ray=best.p-P.p
+    if ray.Magnitude>barrier(P.p+UP*2.7,unit(ray)) then return end
+    local sneak=C.backstab and dot(unit(flat(P.p-best.p)),best.dir)<-.48
+    strike(best,sneak and 100 or 45,sneak and "BACKSTAB" or "BLADE")
+end
+function A.block()
+    if C.parry and S.t>=P.nextParry and S.mode=="play" then
+        P.parry=S.t+.46 P.nextParry=S.t+.89
+    end
+end
+local function tickBots()
+    S.danger=nil
+    for i,b in ipairs(S.bots) do
+        if b.hp<=0 and S.t>=b.respawn then
+            b.model.Parent=S.base b.hp=100 b.p=b.home b.next=S.t+1.8
+        end
+        if b.hp>0 then
+            local angle=S.t*.84+i
+            if not b.wind then
+                b.p=b.home+V(sin(angle)*(i==1 and 1.8 or 5),0,1.5*cos(angle*.8))
+                b.dir=unit(V(.68*cos(angle),0,1))
+            end
+            local close=(P.p-b.p).Magnitude<7.8
+            if close and not b.wind and S.t>=b.next then b.wind=S.t+.92 end
+            if b.wind and S.t>=b.wind then
+                b.wind=nil b.next=S.t+1.25
+                if close and P.parry>=S.t then
+                    strike(b,65,"PARRY")
+                elseif close and S.t>(P.invulnerable or 0) then
+                    P.hp=P.hp-25 S.hurt=S.t+.22
+                    if P.hp<=0 then S.death=P.p A.respawn() note("Reaparición · última muerte marcada.") end
+                end
+            end
+            if b.wind and close and (not S.danger or S.danger>b.wind) then S.danger=b.wind end
+            if b.hp>0 and (not C.boost or S.t>=(b.drawAt or 0)) then
+                pose(b,b.p,b.dir,.28*sin(S.t*6+i),false)
+                b.drawAt=S.t+.05
+            end
+        end
+    end
+end
+-- Orientación y distancia de cámara. El seguimiento está limitado a la lista local.
+local function assist(dt,eye)
+    S.target=nil
+    if not C.lock and not C.assist then return end
+    local mid=camera.ViewportSize*.5
+    local best=C.radius
+    for i,b in ipairs(S.bots) do
+        if b.hp>0 and (not C.lock or i==S.npc) then
+            local p=b.p+UP*3.1
+            local delta=p-eye
+            if delta.Magnitude>.05 and delta.Magnitude<barrier(eye,unit(delta)) then
+                local screen,on=camera:WorldToViewportPoint(O+p)
+                local d=U(screen.X-mid.X,screen.Y-mid.Y).Magnitude
+                if C.lock or (on and d<=best) then S.target=b best=d end
+            end
+        end
+    end
+    if not S.target then return end
+    if C.hitPart=="Random" and S.t>=(S.aimAt or 0) then
+        S.aimHead=math.random(1,2)==2 S.aimAt=S.t+.55
+    end
+    local head=C.hitPart=="Head" or (C.hitPart=="Random" and S.aimHead)
+    local diff=S.target.p+UP*(head and 4.52 or 2.8)-eye
+    if diff.Magnitude<.01 then return end
+    local angle=math.atan2(diff.X,-diff.Z)-S.yaw
+    local pitch=math.asin(clamp(diff.Unit.Y,-1,1))
+    local amount=1-math.exp(-dt*(C.smooth==0 and 600 or 82/(1+C.smooth*.21)))
+    S.yaw=S.yaw+math.atan2(sin(angle),cos(angle))*amount
+    S.pitch=mix(S.pitch,clamp(pitch,-1.45,1.45),amount)
+end
+local function snapshotCamera()
+    camera=World.CurrentCamera
+    if camera and S.before and not S.before.cameras[camera] then
+        S.before.cameras[camera]={fov=camera.FieldOfView,cf=camera.CFrame,focus=camera.Focus,
+            style=camera.CameraType,subject=camera.CameraSubject}
+    end
+end
+function A.mode(mode)
+    if not S.active then C.spectate=false C.free=false return end
+    if mode=="watch" then
+        local p=S.player
+        local hum=p and p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+        if not hum or p.Parent~=Players then
+            mode="play" note("Este jugador aún no tiene personaje.")
+        else
+            camera.CameraType=Enum.CameraType.Custom
+            camera.CameraSubject=hum
+            camera.FieldOfView=S.before.cameras[camera].fov
+        end
+    end
+    if mode=="free" and S.mode~="free" then
+        S.freeEye=S.eye or P.p+UP*7
+        if (S.freeEye-(P.p+UP*4.52)).Magnitude<2 then S.freeEye=P.p+UP*7 end
+    end
+    if mode~="watch" then camera.CameraType=Enum.CameraType.Scriptable end
+    S.held={} S.mode=mode C.spectate=mode=="watch" C.free=mode=="free"
+    S.nextDraw=0
+    if I.run then I.sync() end
+    A.mouse()
+end
+local function view(dt)
+    if not camera or S.mode=="watch" then return end
+    local eye=P.p+UP*((P.slide>S.t and 2.98 or 4.52)+(C.third and 2.18 or 0))
+    if S.mode=="free" then
+        if not S.open then
+            local v=unit(wish()+UP*(axis("Space")-axis("LeftControl")))
+            local m=S.freeEye+v*C.freeSpeed*dt
+            S.freeEye=V(clamp(m.X,-180,180),clamp(m.Y,1,145),clamp(m.Z,-180,180))
+        end
+        eye=S.freeEye S.target=nil
+    else
+        if not S.open then assist(dt,eye) end
+        local third=C.third and C.zoom or 0
+        if third>0 then
+            local dir=-forward()
+            local dst=min(third,max(0,barrier(eye,dir)-.32))
+            if dir.Y<0 then dst=min(dst,(eye.Y-.65)/-dir.Y) end
+            eye=eye+dir*dst
+        end
+    end
+    S.eye=eye S.look=forward()
+    local showSelf=S.mode=="free" or (C.third and (eye-(P.p+UP*4.52)).Magnitude>2)
+    if showSelf~=(S.self.model.Parent~=nil) then S.self.model.Parent=showSelf and S.base or nil end
+    if showSelf then pose(S.self,P.p,facing(),P.on and .48*sin(P.elapsed*.7) or 0,P.slide>S.t) end
+    camera.CameraType=Enum.CameraType.Scriptable
+    camera.FieldOfView=C.camFov
+    camera.CFrame=CFrame.lookAt(O+eye,O+eye+S.look)
+    camera.Focus=CF(O+eye+S.look*18)
+end
+
+-- Visores para los robots de esta arena. No se buscan personajes en Workspace.
+do
+    local function label(parent,name,value,w,h,size,col)
+        local lab=txt(parent,name,value,0,0,w,h,size,col,true,4)
+        lab.AnchorPoint=U(.5,.5)
+        lab.TextStrokeTransparency=.22
+        return lab
+    end
+    local function panel(parent,name,width,height)
+        local o=rect(parent,name,0,0,width,height,back,4,9)
+        o.BackgroundTransparency=.18
+        return o
+    end
+    local function shade(k) return C.independent and hsv(C[k.."Hue"]) or tint() end
+    local function drawLine(obj,x,y,a,b,color,alpha)
+        obj.Rotation=math.deg(math.atan2(b-y,a-x))
+        obj.Position=px((x+a)*.5,(y+b)*.5)
+        obj.Size=px(math.sqrt((x-a)^2+(y-b)^2),2)
+        obj.BackgroundColor3=color obj.BackgroundTransparency=alpha
+    end
+    local function line(parent,n)
+        local a=rect(parent,n,0,0,1,1,white,2)
+        a.AnchorPoint=U(.5,.5)
+        return a
+    end
+    function A.makeOverlay(b)
+        local root=rect(I.arena,"Robot"..b.id,0,0,1,1)
+        root.Size=rel(1,1)
+        local ui={root=root,bones={}}
+        b.ui=ui
+        ui.box=rect(root,"Box",0,0,1,1)
+        ui.edge=new("UIStroke",ui.box,"Border",{Thickness=1.5})
+        ui.bar=rect(root,"Vitals",0,0,4,1,back,2)
+        ui.fill=rect(ui.bar,"HP",0,0,1,1,white,2)
+        ui.fill.AnchorPoint=U(0,1) ui.fill.Position=rel(0,1)
+        ui.tag=label(root,"Name",botName(b.id),115,17,13,white)
+        ui.hpText=label(root,"Health","",100,17,12,white)
+        ui.distance=label(root,"Range","",100,17,12,white)
+        ui.headDot=rect(root,"Head",0,0,7,7,white,4,4)
+        ui.arrow=label(root,"Arrow","▲",25,25,20,white)
+        ui.tracer=line(root,"Tracer")
+        ui.skeleton=rect(root,"Bones",0,0,1,1)
+        ui.skeleton.Size=rel(1,1)
+        for i=1,6 do ui.bones[i]=line(ui.skeleton,"Segment"..i) end
+        ui.dot=rect(I.map,"Pin"..b.id,0,0,7,7,white,3,4)
+    end
+    local function drawBot(b,size)
+        local t=b.ui
+        local d=(b.p+UP*2.7-S.eye).Magnitude
+        local ok=b.hp>0 and d<C.range
+        visible(t.root,ok) visible(t.dot,C.map and ok)
+        local flash=(b.flash or -1)>S.t
+        b.outline.Enabled=ok and (C.highlight or flash)
+        if not ok then return end
+        local alpha=C.opacity*.01
+        local glow=flash and white or shade("highlight")
+        b.outline.FillColor=glow b.outline.OutlineColor=glow
+        b.outline.FillTransparency=flash and .15 or .65+.35*alpha
+        b.outline.OutlineTransparency=alpha
+        if C.map then
+            local q=b.p-P.p
+            local f=facing()
+            local x,z=dot(q,V(-f.Z,0,f.X)),-dot(q,f)
+            local sc=59/max(50,math.sqrt(x*x+z*z))
+            t.dot.Position=px(64+x*sc,64+z*sc)
+            t.dot.BackgroundColor3=shade("map") t.dot.BackgroundTransparency=alpha
+        end
+        local a,on=camera:WorldToViewportPoint(O+b.p+UP*2.7)
+        for _,k in ipairs({"box","bar","headDot","tag","distance","hpText","tracer","skeleton"}) do
+            visible(t[k],on and C[k])
+        end
+        visible(t.arrow,not on and C.arrow)
+        if not on then
+            if C.arrow then
+                local sign=a.Z>=0 and 1 or -1
+                local angle=math.atan2((a.Y-size.Y*.5)*sign,(a.X-size.X*.5)*sign)
+                t.arrow.Position=px(size.X*(.5+.43*cos(angle)),size.Y*(.5+.38*sin(angle)))
+                t.arrow.Rotation=math.deg(angle)+90
+                t.arrow.TextColor3=shade("arrow") t.arrow.TextTransparency=alpha
+            end
+            return
+        end
+        local top=camera:WorldToViewportPoint(O+b.p+UP*5.45)
+        local low=camera:WorldToViewportPoint(O+b.p)
+        local x,y=a.X,a.Y
+        local h=clamp(abs(low.Y-top.Y),14,size.Y*1.5)
+        local w=h*.63
+        local left,up=x-w*.5,y-h*.5
+        if C.box then
+            t.box.Position=px(left,up) t.box.Size=px(w,h)
+            t.edge.Color=shade("box") t.edge.Transparency=alpha
+        end
+        if C.bar then
+            t.bar.Position=px(left-7,up) t.bar.Size=px(4,h)
+            t.bar.BackgroundTransparency=alpha t.fill.BackgroundColor3=shade("bar")
+            t.fill.Size=rel(1,b.hp/100) t.fill.BackgroundTransparency=alpha
+        end
+        if C.headDot then
+            local point=camera:WorldToViewportPoint(O+b.p+UP*4.52)
+            t.headDot.Position=px(point.X-3.5,point.Y-3.5)
+            t.headDot.BackgroundColor3=shade("headDot") t.headDot.BackgroundTransparency=alpha
+        end
+        if C.tag then t.tag.Position=px(x,up-11) t.tag.Text=(S.target==b and "◆  " or "")..botName(b.id) end
+        if C.hpText then t.hpText.Position=px(x,up+h+10) t.hpText.Text=b.hp.." HP" end
+        if C.distance then t.distance.Position=px(x,up+h+(C.hpText and 25 or 10)) t.distance.Text=floor(d+.5).." st" end
+        for _,k in ipairs({"tag","hpText","distance"}) do
+            if C[k] then
+                t[k].TextColor3=shade(k) t[k].TextTransparency=alpha t[k].TextStrokeTransparency=.22+.78*alpha
+            end
+        end
+        if C.tracer then drawLine(t.tracer,size.X/2,size.Y-5,x,up+h,shade("tracer"),alpha) end
+        if C.skeleton then
+            local ink=shade("skeleton")
+            local right=V(-b.dir.Z,0,b.dir.X)
+            local function point(dx,dy,front)
+                return camera:WorldToViewportPoint(O+b.p+right*dx+UP*dy+b.dir*(front or 0))
+            end
+            local function segment(i,startPt,endPt)
+                local valid=startPt.Z>.05 and endPt.Z>.05
+                visible(t.bones[i],valid)
+                if valid then drawLine(t.bones[i],startPt.X,startPt.Y,endPt.X,endPt.Y,ink,alpha) end
+            end
+            local waist=point(0,1.9)
+            local l,r=point(-1.35,3.54),point(1.35,3.54)
+            local foot=.25*sin(S.t*6+b.id)
+            segment(1,point(0,4.52),waist) segment(2,l,r)
+            segment(3,l,point(-1.35,2.1)) segment(4,r,point(1.35,2.1))
+            segment(5,waist,point(-.55,.14,foot)) segment(6,waist,point(.55,.14,-foot))
+        end
+    end
+    local function graph(name,ink)
+        local ui=panel(I.hud,name,171,47)
+        local row={base=ui,values={},bars={}}
+        row.caption=txt(ui,"Label",name,7,1,160,17,11,ink)
+        for i=1,32 do
+            row.bars[i]=rect(ui,"Bar"..i,i*5,42,4,1,ink,2)
+            row.bars[i].AnchorPoint=U(0,1)
+        end
+        return row
+    end
+    local function append(row,n,peak,cap)
+        table.insert(row.values,n or 0)
+        if #row.values>32 then table.remove(row.values,1) end
+        row.caption.Text=cap
+        local offset=32-#row.values
+        for i,bar in ipairs(row.bars) do
+            local value=row.values[i-offset] or 0
+            bar.Size=px(4,clamp(floor(22*value/peak),0,22))
+        end
+    end
+    local elapsed,frames=0,0
+    function A.stats(dt)
+        elapsed=elapsed+dt frames=frames+1
+        if elapsed<.33 then return end
+        local fps=floor(frames/elapsed+.5)
+        frames=0 elapsed=0
+        local ping=nil
+        if C.ping or C.pingGraph then
+            local ok,n=pcall(function() return me:GetNetworkPing() end)
+            if ok and type(n)=="number" and n>=0 then ping=floor(n*1000+.5) end
+        end
+        local values={}
+        if C.fps then table.insert(values,fps.." FPS") end
+        local ms=ping and (ping.." ms") or "— ms"
+        if C.ping then table.insert(values,ms) end
+        if C.runtime then table.insert(values,string.format("%02d:%02d:%02d",floor(S.now/3600),floor(S.now/60)%60,floor(S.now)%60)) end
+        visible(I.stats,#values>0)
+        I.stats.Text=table.concat(values,"   /   ")
+        local y=111
+        for _,name in ipairs({"fpsGraph","pingGraph"}) do
+            local row=I[name]
+            visible(row.base,C[name])
+            if C[name] then
+                row.base.Position=px(12,y) y=y+52
+                if name=="fpsGraph" then append(row,fps,144,"FPS     "..fps)
+                else append(row,ping,250,"PING     "..ms) end
+            end
+        end
+    end
+    function A.buildHud()
+        I.arena=rect(I.hud,"Practice",0,0,1,1) I.arena.Size=rel(1,1)
+        I.map=panel(I.arena,"Radar",135,135) I.map.Position=UDim2.new(1,-150,0,53)
+        rect(I.map,"H",7,67,121,1,card,1) rect(I.map,"V",67,7,1,121,card,1)
+        label(I.map,"You","▲",19,19,15,white).Position=px(67,67)
+        I.center=rect(I.arena,"Aim",0,0,0,0,nil,3) I.center.Position=rel(.5,.5)
+        I.ring=rect(I.center,"FOV",0,0,1,1,nil,1,1000)
+        I.ring.AnchorPoint=U(.5,.5)
+        I.ringEdge=new("UIStroke",I.ring,"Edge",{Thickness=1.35,Transparency=.18})
+        I.cross=rect(I.center,"Reticle",0,0,0,0,nil,2)
+        I.arms={}
+        for i=1,4 do I.arms[i]=rect(I.cross,"Arm"..i,0,0,1,1,white,1,2) end
+        I.hit=label(I.center,"Feedback","",205,30,17,white) I.hit.Position=px(0,48)
+        I.cue=label(I.center,"Cue","",287,32,17,rgb(255,66,79)) I.cue.Position=px(0,-62)
+        I.vitals=label(I.arena,"Health","",330,25,16,white) I.vitals.Position=UDim2.new(.5,0,1,-57)
+        I.counter=label(I.arena,"Stats","",347,24,13,white) I.counter.Position=UDim2.new(.5,0,1,-32)
+        I.mode=label(I.hud,"Mode","",405,28,14,white) I.mode.Position=UDim2.new(.5,0,0,66)
+        I.markers={}
+        for i=1,7 do
+            I.markers[i]=label(I.arena,"Point"..i,"",154,22,14,i==7 and rgb(255,80,89) or rgb(56,224,246))
+        end
+        I.stats=label(I.hud,"Info","",240,23,12,white)
+        I.stats.Position=px(222,84)
+        I.fpsGraph=graph("FPS",rgb(53,231,192))
+        I.pingGraph=graph("PING",rgb(250,176,88))
+        I.fpsGraph.base.Visible=false I.pingGraph.base.Visible=false
+        A.buildTouch()
+    end
+    function A.hud()
+        local playing=S.mode=="play" and not S.open
+        visible(I.arena,playing)
+        visible(I.touch,Input.TouchEnabled and not S.open and S.mode~="watch")
+        visible(I.mode,not S.open)
+        I.mode.Text=S.mode=="watch" and ("OBSERVANDO  /  "..playerName(S.player)) or
+            S.mode=="free" and ("FREECAM  /  "..C.freeKey.." para volver") or C.clickTP and "CLIC  /  TELETRANSPORTE" or ""
+        if not playing then
+            if S.pointer then S.pointer.Transparency=1 end
+            for _,b in ipairs(S.bots) do b.outline.Enabled=false end
+            return
+        end
+        local size=camera.ViewportSize
+        visible(I.map,C.map)
+        for _,b in ipairs(S.bots) do drawBot(b,size) end
+        for i,mark in ipairs(I.markers) do
+            local point
+            if i==7 then point=C.deathShow and S.death else point=C.wpShow and S.wp[i] end
+            if point then
+                local a,on=camera:WorldToViewportPoint(O+point+UP*2)
+                mark.Text=(i==7 and "×  MUERTE" or "◆  P"..i).."  /  "..floor((P.p-point).Magnitude).." st"
+                mark.Position=px(a.X,a.Y) visible(mark,on)
+            else visible(mark,false) end
+        end
+        local click=C.clickTP and aimPoint()
+        S.pointer.Transparency=click and .08 or 1
+        if click then S.pointer.Size=V(2,.13,2) S.pointer.CFrame=CF(O+click+UP*.11) end
+        visible(I.ring,C.ring)
+        if C.ring then I.ring.Size=px(C.radius*2,C.radius*2) I.ringEdge.Color=hsv(C.ringColor) end
+        visible(I.cross,C.cross)
+        if C.cross then
+            local gap=C.gap+((S.shot or 0)>S.t and 4 or 0)
+            local len,w=C.crossSize,C.thick
+            for i,arm in ipairs(I.arms) do
+                local sizeX=i<=2 and len or w
+                local sizeY=i<=2 and w or len
+                arm.Size=px(sizeX,sizeY)
+                local a=(i%2==1 and -len-gap or gap)
+                arm.Position=px(i<=2 and a or -w*.5,i<=2 and -w*.5 or a)
+                arm.BackgroundColor3=hsv(C.crossColor)
+            end
+        end
+        visible(I.counter,C.counter)
+        I.counter.Text=string.format("%d IMPACTOS    /    %d DAÑO    /    %d BAJAS",S.hits,S.damage,S.downs)
+        I.vitals.Text=P.hp.." HP"..(C.fly and "      VUELO" or P.slide>S.t and "      SLIDE" or "")
+        I.vitals.TextColor3=(S.hurt or 0)>S.t and rgb(255,33,66) or white
+        I.hit.Text=(S.feedbackEnd or 0)>S.t and S.feedback or (S.slash or 0)>S.t and "╱" or ""
+        I.cue.Text=P.parry>S.t and "PARADA" or S.danger and (C.parry and "¡BLOQUEA!   [ "..C.knifeKey.." ]" or "¡ESQUIVA!") or ""
+    end
+end
+
+-- Controles, restauración del juego y arranque.
+do
+    local actionId="IbisPrivateV1_Move_"..me.UserId
+    local touchKeys={}
+    local function release()
+        S.held={} S.lookTouch=nil touchKeys={}
+        I.release()
+    end
+    function A.mouse()
+        if not S.active then return end
+        local capture=not S.open and S.mode~="watch" and Input.MouseEnabled and not Input:GetFocusedTextBox()
+        if capture then
+            Input.MouseBehavior=Enum.MouseBehavior.LockCenter
+            Input.MouseIconEnabled=false
+        elseif S.open or S.mode~="watch" then
+            Input.MouseBehavior=Enum.MouseBehavior.Default
+            Input.MouseIconEnabled=true
+        else
+            Input.MouseIconEnabled=true
+        end
+    end
+    local function keyDown(k)
+        if not S.active or S.open or S.held[k] then return end
+        if k==C.freeKey then set("free",not C.free) return end
+        S.held[k]=true
+        if S.mode~="play" then return end
+        if k=="Space" then A.jump()
+        elseif k==C.flyKey then set("fly",not C.fly)
+        elseif k==C.dashKey then A.dashNow()
+        elseif k==C.slideKey then A.slideNow()
+        elseif k==C.knifeKey then A.block()
+        elseif k==C.storeKey then A.savePos()
+        elseif k==C.goKey then A.returnPos() end
+    end
+    local function control(_,state,p)
+        if not S.active or Input:GetFocusedTextBox() then return Enum.ContextActionResult.Pass end
+        local k=p.KeyCode.Name
+        if state==Enum.UserInputState.Begin then keyDown(k)
+        elseif state~=Enum.UserInputState.Change then S.held[k]=nil end
+        return Enum.ContextActionResult.Sink
+    end
+    function A.buildTouch()
+        local box=rect(I.hud,"Touch",0,0,1,1,nil,6) box.Size=rel(1,1)
+        I.touch=box box.Visible=false
+        local function hold(key,caption,x,y)
+            local b=button(box,key,caption,0,0,43,41,nil,card)
+            b.BackgroundTransparency=.22
+            b.Position=UDim2.new(x<0 and 1 or 0,x,1,y)
+            b.InputBegan:Connect(function(p)
+                if pointer(p) then touchKeys[p]=key keyDown(key) end
+            end)
+        end
+        hold("W","▲",63,-148) hold("S","▼",63,-102)
+        hold("A","◀",16,-102) hold("D","▶",110,-102)
+        hold("Space","Subir",-61,-151) hold("LeftControl","Bajar",-61,-105)
+        local function tap(n,caption,x,y,fn,col)
+            local b=button(box,n,caption,0,0,60,41,function()
+                if not S.open and S.mode=="play" then fn() end
+            end,col)
+            b.Position=UDim2.new(1,x,1,y)
+            b.BackgroundTransparency=.17
+        end
+        tap("Shot","Tiro / TP",-127,-105,A.goClick,rgb(202,31,53))
+        tap("Knife","Filo",-193,-105,A.knife)
+        tap("Parry","Parar",-127,-151,A.block)
+        tap("Dash","Dash",-193,-151,A.dashNow)
+        tap("Slide","Slide",-127,-197,A.slideNow)
+    end
+    function A.start()
+        if S.active or not S.alive then return end
+        snapshot() snapshotCamera()
+        S.active=true S.t=0 S.mode="play" S.danger=nil S.eye=nil S.target=nil S.nextDraw=0
+        S.feedbackEnd=0 S.shot=0 S.slash=0 S.hurt=0 S.audio=false S.aimAt=0
+        buildWorld()
+        S.self=rig("IBIS · PILOTO",rgb(45,235,216))
+        local free=C.free
+        A.respawn()
+        for i=1,3 do spawn() end
+        A.world()
+        if free then A.mode("free") end
+        view(0)
+        Action:BindActionAtPriority(actionId,control,false,3100,
+            Enum.KeyCode.W,Enum.KeyCode.A,Enum.KeyCode.S,Enum.KeyCode.D,Enum.KeyCode.Space,Enum.KeyCode.LeftControl)
+        I.hud.Visible=true
+        I.sync() A.hud()
+        if not C.silent then note("Tres bots listos. Pulsa JUGAR o abre Controles y ayuda.")
+        else S.msgUntil=0 I.status.Text="Arena local" end
+    end
+    function A.play()
+        A.start() I.openMenu(false)
+    end
+    local function stop()
+        if not S.active then return end
+        S.active=false
+        Action:UnbindAction(actionId)
+        release()
+        S.audio=false S.mode="play" C.spectate=false C.free=false C.fly=false
+        if S.sound then S.sound:Stop() end
+        A.removeBots()
+        if S.self then clear(S.self.model) end
+        clear(S.base) clear(S.sound) clear(S.filter)
+        S.self=nil S.base=nil S.sun=nil S.sound=nil S.filter=nil S.pointer=nil
+        S.skyline={} S.surfaces={} S.solid={} S.deco={}
+        S.eye=nil S.look=nil S.freeEye=nil S.target=nil
+        I.hud.Visible=false
+        restore()
+    end
+    function A.panic()
+        stop()
+        I.openMenu(false)
+        note("Arena detenida. Pulsa "..C.menuKey.." o PH para volver.")
+    end
+    local function finish(external)
+        if not S.alive then return end
+        S.alive=false disconnect(S.connections)
+        stop()
+        if not external then clear(app) end
+    end
+    function A.unload() finish(false) end
+    function A.changed(k)
+        if k=="infinite" and C.infinite then C.double=false end
+        if k=="double" and C.double then C.infinite=false end
+        if k=="fly" then P.v=ZERO P.slide=0 P.dashUntil=0 P.kick=0 end
+        if k=="slide" and not C.slide then P.slide=0 end
+        if k=="parry" and not C.parry then P.parry=0 end
+        if k=="free" then A.mode(C.free and "free" or "play") end
+        if k=="spectate" then A.mode(C.spectate and "watch" or "play") end
+        if k=="hue" then C.theme="Personal" end
+        if k=="song" and S.audio then A.audio() end
+        if byKey[k].page==5 or k=="boost" then A.world() end
+        S.nextDraw=0
+    end
+    function A.apply()
+        if S.audio then A.audio() end
+        P.v=ZERO P.slide=0 P.dashUntil=0 P.parry=0
+        S.target=nil S.nextDraw=0
+        A.mode("play") A.world() I.arrange(true)
+    end
+    function A.resetCfg()
+        for k,v in pairs(D) do C[k]=v end
+        S.fav={} S.locked=false
+        A.apply() layout()
+        note("Ajustes de fábrica. Tus tres perfiles siguen disponibles.")
+    end
+    function A.reset()
+        A.resetCfg()
+        S.hits=0 S.damage=0 S.downs=0 S.feedbackEnd=0 S.shot=0 S.hurt=0 S.slash=0
+        S.wp={} S.wpIndex=1 S.death=nil S.saved=nil S.slot=1
+        S.x=nil S.y=nil S.page=1 S.player=me
+        A.removeBots() A.respawn()
+        for i=1,3 do spawn() end
+        I.search.Text="" I.arrange(true) layout()
+        note("Arena y ajustes reiniciados. Perfiles guardados intactos.")
+    end
+    local function inputBegan(p,processed)
+        if not S.alive then return end
+        local isKey=p.UserInputType==Enum.UserInputType.Keyboard
+        local k=isKey and p.KeyCode.Name or ""
+        if isKey and k=="F8" and S.active then A.panic() return end
+        if Input:GetFocusedTextBox() then return end
+        if isKey and k=="Delete" and not processed then A.unload() return end
+        if isKey and S.capture then I.capture(k) return end
+        if processed then return end
+        if isKey and k==C.menuKey then I.openMenu(not S.open) return end
+        if S.open or not S.active then return end
+        if isKey then keyDown(k) return end
+        if S.mode=="watch" then return end
+        if p.UserInputType==Enum.UserInputType.MouseButton1 then A.goClick()
+        elseif p.UserInputType==Enum.UserInputType.MouseButton2 then A.knife()
+        elseif p.UserInputType==Enum.UserInputType.Touch and not S.lookTouch and p.Position.X>I.full.AbsoluteSize.X*.38 then
+            S.lookTouch=p
+        end
+    end
+    local function inputChanged(p)
+        local mouse=p.UserInputType==Enum.UserInputType.MouseMovement
+        if S.drag then
+            if (mouse and S.drag.source.UserInputType==Enum.UserInputType.MouseButton1) or p==S.drag.source then adjust(p) end
+            return
+        end
+        if S.active and not S.open and S.mode~="watch" and (mouse or p==S.lookTouch) and not Input:GetFocusedTextBox() then
+            local speed=mouse and .0037 or .0068
+            S.yaw=(S.yaw+p.Delta.X*speed)%(2*pi)
+            S.pitch=clamp(S.pitch-p.Delta.Y*speed,-1.45,1.45)
+        end
+    end
+    local function inputEnded(p)
+        if p==S.lookTouch then S.lookTouch=nil end
+        if touchKeys[p] then S.held[touchKeys[p]]=nil touchKeys[p]=nil end
+        if p.UserInputType==Enum.UserInputType.Keyboard then S.held[p.KeyCode.Name]=nil end
+        if S.drag and (S.drag.source==p or p.UserInputType==Enum.UserInputType.MouseButton1) then I.release() end
+    end
+    local function frame(dt)
+        if not S.alive then return end
+        S.now=S.now+dt
+        visible(I.toast,not S.open and S.now<(S.msgUntil or 0))
+        if not S.active or not World.CurrentCamera then return end
+        if camera~=World.CurrentCamera then
+            snapshotCamera() A.mode(S.mode)
+        end
+        if S.mode=="watch" then
+            local h=S.player and S.player.Character and S.player.Character:FindFirstChildOfClass("Humanoid")
+            if not h then A.mode("play") note("Fin de la observación.")
+            elseif camera.CameraSubject~=h then camera.CameraSubject=h end
+        end
+        if S.audio and not S.sound.IsLoaded and S.now-S.audioAt>10 then
+            S.sound:Stop() S.audio=false note("Audio sin cargar. Revisa el ID y los permisos de la experiencia.")
+        end
+        A.stats(dt)
+        A.mouse()
+        local step=min(.10,dt)
+        if not S.open and S.mode=="play" then
+            local n=max(1,math.ceil(step*120))
+            for i=1,n do
+                S.t=S.t+step/n
+                tickBody(step/n)
+            end
+            tickBots()
+        end
+        view(step)
+        if S.now>=S.nextDraw then
+            A.hud() S.nextDraw=S.now+(C.boost and 1/15 or 1/30)
+        end
+    end
+    local function launch()
+        buildUI() A.buildHud()
+        bind(shutdown.Event,A.unload)
+        bind(app.Destroying,function() finish(true) end)
+        bind(script.Destroying,A.unload)
+        bind(Input.InputBegan,inputBegan)
+        bind(Input.InputChanged,inputChanged)
+        bind(Input.InputEnded,inputEnded)
+        bind(Input.WindowFocusReleased,function()
+            release()
+            if S.active and not S.open then I.openMenu(true) end
+        end)
+        bind(Players.PlayerRemoving,function(p)
+            if S.player==p then
+                S.player=me
+                if S.mode=="watch" then A.mode("play") end
+            end
+            if I.modal and I.modal:FindFirstChild("Options",true) then closePopup() end
+            I.sync()
+        end)
+        bind(Players.PlayerAdded,function() I.sync() end)
+        A.start()
+        I.openMenu(not C.silent)
+        bind(Run.RenderStepped,function(dt)
+            local ok,err=pcall(frame,dt)
+            if not ok then
+                warn("Private Hub V1 · "..tostring(err))
+                A.unload()
+            end
+        end)
+    end
+    local ok,err=pcall(launch)
+    if not ok then
+        warn("Error al iniciar Private Hub V1 · "..tostring(err))
+        A.unload()
+    end
+end
+
