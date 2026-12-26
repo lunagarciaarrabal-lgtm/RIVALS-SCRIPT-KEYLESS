@@ -1,0 +1,430 @@
+-- IBIS HUB V5.8.1
+local INCLUDE_TEST_PLAYERS = true
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local CollectionService = game:GetService("CollectionService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local TAG = "AimTarget"
+local RENDER_NAME = "IBISAimLabCamera"
+local enabled, lockTarget, wallCheck = false, true, true
+local fovRadius, smoothness = 180, 55
+local aimKey = Enum.KeyCode.Q
+local UI_KEY, SWITCH_KEY = Enum.KeyCode.RightShift, Enum.KeyCode.T
+local aimHeld, capturingKey, manuallySelected = false, false, false
+local selected = nil
+
+RunService:UnbindFromRenderStep(RENDER_NAME)
+local oldGui = playerGui:FindFirstChild("IBISAimLab")
+if oldGui then oldGui:Destroy() end
+
+local C = {
+    bg = Color3.fromRGB(17, 18, 22),
+    tile = Color3.fromRGB(29, 30, 36),
+    track = Color3.fromRGB(49, 50, 59),
+    text = Color3.fromRGB(245, 245, 249),
+    muted = Color3.fromRGB(160, 162, 175),
+    red = Color3.fromRGB(224, 59, 78),
+    green = Color3.fromRGB(85, 200, 145),
+}
+local function make(class, parent, props)
+    local obj = Instance.new(class)
+    for k, v in pairs(props or {}) do obj[k] = v end
+    obj.Parent = parent
+    return obj
+end
+local function round(obj, radius)
+    make("UICorner", obj, {CornerRadius = UDim.new(0, radius or 8)})
+end
+local function textLabel(parent, text, x, y, w, h, size, color, bold)
+    return make("TextLabel", parent, {
+        BackgroundTransparency = 1, Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(w, h), Text = text, TextSize = size or 14,
+        TextColor3 = color or C.text, TextXAlignment = Enum.TextXAlignment.Left,
+        Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    })
+end
+local function button(parent, text, x, y, w, h, callback)
+    local b = make("TextButton", parent, {
+        Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h),
+        BackgroundColor3 = C.tile, BorderSizePixel = 0, AutoButtonColor = true,
+        Text = text, TextColor3 = C.text, Font = Enum.Font.GothamMedium,
+        TextSize = 13,
+    })
+    round(b, 7)
+    if callback then b.Activated:Connect(callback) end
+    return b
+end
+
+local gui = make("ScreenGui", playerGui, {
+    Name = "IBISAimLab", ResetOnSpawn = false, IgnoreGuiInset = true,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 20,
+})
+
+-- Screen-space FOV measured in pixels from the center of the camera viewport.
+local circle = make("Frame", gui, {
+    Name = "FOV", AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(360, 360),
+    BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false,
+})
+make("UICorner", circle, {CornerRadius = UDim.new(0.5, 0)})
+make("UIStroke", circle, {Color = C.red, Thickness = 1.5, Transparency = 0.25})
+
+local panel = make("Frame", gui, {
+    Name = "Panel", Position = UDim2.fromOffset(20, 84),
+    Size = UDim2.fromOffset(310, 352), BackgroundColor3 = C.bg,
+    BorderSizePixel = 0, Active = true, ZIndex = 5,
+})
+round(panel, 12)
+make("UIStroke", panel, {Color = C.track, Thickness = 1})
+make("Frame", panel, {
+    Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(4, 42),
+    BackgroundColor3 = C.red, BorderSizePixel = 0,
+})
+textLabel(panel, "IBIS / AIM LAB", 15, 7, 240, 26, 17, C.text, true)
+textLabel(panel, "Private test controls", 16, 35, 260, 17, 11, C.muted)
+local close = button(panel, "X", 265, 10, 32, 29)
+local opener = button(gui, "OPEN AIM LAB", 20, 84, 146, 34)
+opener.Visible = false
+opener.ZIndex = 5
+
+local function setOpen(open)
+    panel.Visible = open
+    opener.Visible = not open
+end
+close.Activated:Connect(function() setOpen(false) end)
+opener.Activated:Connect(function() setOpen(true) end)
+
+-- Drag the panel by its title area.
+local dragZone = make("Frame", panel, {
+    Position = UDim2.fromOffset(10, 0), Size = UDim2.fromOffset(242, 46),
+    BackgroundTransparency = 1, Active = true, ZIndex = 6,
+})
+local dragStart, dragOrigin = nil, nil
+dragZone.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragStart, dragOrigin = input.Position, panel.AbsolutePosition
+    end
+end)
+
+local function toggleRow(label, y, getValue, setValue)
+    textLabel(panel, label, 16, y, 186, 30, 13)
+    local b = button(panel, "", 224, y, 70, 30)
+    local function refresh()
+        local value = getValue()
+        b.Text = value and "ON" or "OFF"
+        b.BackgroundColor3 = value and C.red or C.tile
+    end
+    b.Activated:Connect(function()
+        setValue(not getValue())
+        refresh()
+    end)
+    refresh()
+    return refresh
+end
+
+toggleRow("Aim assist", 64, function() return enabled end, function(v)
+    enabled = v
+    circle.Visible = v
+    if not v then
+        aimHeld, manuallySelected = false, false
+    end
+end)
+toggleRow("Target lock", 101, function() return lockTarget end, function(v)
+    lockTarget = v
+end)
+toggleRow("Wall check", 138, function() return wallCheck end, function(v)
+    wallCheck = v
+end)
+
+local sliderUpdate = nil
+local function slider(label, y, minValue, maxValue, initial, suffix, callback)
+    textLabel(panel, label, 16, y, 170, 20, 13)
+    local valueLabel = textLabel(panel, "", 196, y, 98, 20, 12, C.muted)
+    valueLabel.TextXAlignment = Enum.TextXAlignment.Right
+    local track = make("Frame", panel, {
+        Position = UDim2.fromOffset(16, y + 23), Size = UDim2.fromOffset(278, 18),
+        BackgroundTransparency = 1, Active = true,
+    })
+    local bar = make("Frame", track, {
+        Position = UDim2.fromOffset(0, 6), Size = UDim2.new(1, 0, 0, 6),
+        BackgroundColor3 = C.track, BorderSizePixel = 0,
+    })
+    round(bar, 3)
+    local fill = make("Frame", bar, {BackgroundColor3 = C.red, BorderSizePixel = 0})
+    round(fill, 3)
+    local knob = make("Frame", track, {
+        AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(12, 12),
+        BorderSizePixel = 0, BackgroundColor3 = C.text,
+    })
+    round(knob, 6)
+
+    local function update(v)
+        v = math.clamp(math.floor(v + 0.5), minValue, maxValue)
+        local alpha = (v - minValue) / (maxValue - minValue)
+        fill.Size = UDim2.fromScale(alpha, 1)
+        knob.Position = UDim2.new(alpha, 0, 0.5, 0)
+        valueLabel.Text = tostring(v) .. suffix
+        callback(v)
+    end
+    local function fromX(x)
+        if track.AbsoluteSize.X <= 0 then return end
+        local alpha = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+        update(minValue + alpha * (maxValue - minValue))
+    end
+    track.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            sliderUpdate = fromX
+            fromX(input.Position.X)
+        end
+    end)
+    update(initial)
+end
+
+slider("FOV radius", 181, 40, 500, fovRadius, " px", function(v)
+    fovRadius = v
+    circle.Size = UDim2.fromOffset(v * 2, v * 2)
+end)
+slider("Smoothness", 228, 0, 100, smoothness, "%", function(v)
+    smoothness = v
+end)
+
+textLabel(panel, "Aim key (hold)", 16, 274, 150, 28, 13)
+local keyButton = button(panel, "", 164, 274, 130, 28)
+local function keyName(key)
+    if key == Enum.UserInputType.MouseButton2 then return "RMB" end
+    if key == Enum.UserInputType.MouseButton3 then return "MMB" end
+    return key.Name
+end
+keyButton.Text = keyName(aimKey)
+keyButton.Activated:Connect(function()
+    capturingKey = true
+    aimHeld = false
+    keyButton.Text = "Press a key..."
+end)
+
+local switchButton = button(panel, "NEXT TARGET [T]", 16, 310, 156, 28)
+local targetLabel = textLabel(panel, "None", 184, 310, 110, 28, 12, C.muted)
+targetLabel.TextXAlignment = Enum.TextXAlignment.Right
+
+local function targetPoint(target)
+    if not target or not target:IsDescendantOf(workspace) then return nil end
+    if target == player.Character then return nil end
+    if player.Character and target:IsDescendantOf(player.Character) then return nil end
+    if target:IsA("BasePart") then return target end
+    if not target:IsA("Model") then return nil end
+    local humanoid = target:FindFirstChildOfClass("Humanoid")
+    if humanoid and humanoid.Health <= 0 then return nil end
+    local part = target:FindFirstChild("Head")
+        or target:FindFirstChild("HumanoidRootPart")
+        or target.PrimaryPart
+    return part and part:IsA("BasePart") and part or nil
+end
+
+local function targetAllowed(target)
+    if not target then return false end
+    if CollectionService:HasTag(target, TAG) then return true end
+    if INCLUDE_TEST_PLAYERS and target:IsA("Model") then
+        local targetPlayer = Players:GetPlayerFromCharacter(target)
+        return targetPlayer ~= nil and targetPlayer ~= player
+    end
+    return false
+end
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+rayParams.IgnoreWater = true
+
+local function inspectTarget(camera, target)
+    if not targetAllowed(target) then return nil end
+    local part = targetPoint(target)
+    if not part then return nil end
+    local projected, onScreen = camera:WorldToViewportPoint(part.Position)
+    if not onScreen or projected.Z <= 0 then return nil end
+    local screenPoint = Vector2.new(projected.X, projected.Y)
+    local distance = (screenPoint - camera.ViewportSize / 2).Magnitude
+    if distance > fovRadius then return nil end
+    if wallCheck then
+        rayParams.FilterDescendantsInstances = player.Character and {player.Character} or {}
+        local origin = camera.CFrame.Position
+        local hit = workspace:Raycast(origin, part.Position - origin, rayParams)
+        if hit and hit.Instance ~= part and not hit.Instance:IsDescendantOf(target) then
+            return nil
+        end
+    end
+    return {target = target, part = part, distance = distance}
+end
+
+local targetOrders = setmetatable({}, {__mode = "k"})
+local orderCounter = 0
+local function candidates(camera)
+    local result, seen = {}, {}
+    local function add(target)
+        if not target or seen[target] then return end
+        seen[target] = true
+        if not targetOrders[target] then
+            orderCounter = orderCounter + 1
+            targetOrders[target] = orderCounter
+        end
+        local info = inspectTarget(camera, target)
+        if info then table.insert(result, info) end
+    end
+    for _, target in ipairs(CollectionService:GetTagged(TAG)) do add(target) end
+    if INCLUDE_TEST_PLAYERS then
+        for _, other in ipairs(Players:GetPlayers()) do
+            if other ~= player then add(other.Character) end
+        end
+    end
+    table.sort(result, function(a, b)
+        if a.distance == b.distance then return targetOrders[a.target] < targetOrders[b.target] end
+        return a.distance < b.distance
+    end)
+    return result
+end
+
+local function selectTarget(target)
+    selected = target
+    targetLabel.Text = target and target.Name or "None"
+    targetLabel.TextColor3 = target and C.green or C.muted
+end
+
+local function nextTarget()
+    if not enabled then return end
+    local camera = workspace.CurrentCamera
+    if not camera then return end
+    local list = candidates(camera)
+    table.sort(list, function(a, b)
+        return targetOrders[a.target] < targetOrders[b.target]
+    end)
+    if #list == 0 then
+        manuallySelected = false
+        selectTarget(nil)
+        return
+    end
+    local nextIndex = 1
+    for i, info in ipairs(list) do
+        if info.target == selected then
+            nextIndex = i % #list + 1
+            break
+        end
+    end
+    manuallySelected = true
+    selectTarget(list[nextIndex].target)
+end
+switchButton.Activated:Connect(nextTarget)
+
+local function matchesAim(input)
+    return input.KeyCode == aimKey or input.UserInputType == aimKey
+end
+
+local connections = {}
+local function listen(signal, callback)
+    table.insert(connections, signal:Connect(callback))
+end
+
+listen(UIS.InputBegan, function(input, processed)
+    if capturingKey then
+        local newKey
+        if input.UserInputType == Enum.UserInputType.Keyboard then
+            newKey = input.KeyCode
+        elseif input.UserInputType == Enum.UserInputType.MouseButton2
+            or input.UserInputType == Enum.UserInputType.MouseButton3 then
+            newKey = input.UserInputType
+        end
+        if newKey == Enum.KeyCode.Escape then
+            capturingKey = false
+            keyButton.Text = keyName(aimKey)
+        elseif newKey and newKey ~= Enum.KeyCode.Unknown
+            and newKey ~= UI_KEY and newKey ~= SWITCH_KEY then
+            aimKey, capturingKey, aimHeld = newKey, false, false
+            keyButton.Text = keyName(aimKey)
+        end
+        return
+    end
+    if processed then return end
+    if input.KeyCode == UI_KEY then
+        setOpen(not panel.Visible)
+    elseif input.KeyCode == SWITCH_KEY then
+        nextTarget()
+    elseif enabled and matchesAim(input) then
+        aimHeld = true
+    end
+end)
+
+listen(UIS.InputChanged, function(input)
+    if input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+    if sliderUpdate then sliderUpdate(input.Position.X) end
+    if dragStart and dragOrigin then
+        local camera = workspace.CurrentCamera
+        if not camera then return end
+        local delta = input.Position - dragStart
+        local x = math.clamp(dragOrigin.X + delta.X, 0, math.max(0, camera.ViewportSize.X - panel.AbsoluteSize.X))
+        local y = math.clamp(dragOrigin.Y + delta.Y, 0, math.max(0, camera.ViewportSize.Y - panel.AbsoluteSize.Y))
+        panel.Position = UDim2.fromOffset(x, y)
+    end
+end)
+
+listen(UIS.InputEnded, function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        sliderUpdate, dragStart, dragOrigin = nil, nil, nil
+    end
+    if matchesAim(input) then
+        aimHeld, manuallySelected = false, false
+        if not lockTarget then selectTarget(nil) end
+    end
+end)
+
+listen(UIS.WindowFocusReleased, function()
+    aimHeld, manuallySelected = false, false
+    sliderUpdate, dragStart, dragOrigin = nil, nil, nil
+end)
+
+listen(player.CharacterAdded, function()
+    aimHeld, manuallySelected = false, false
+    selectTarget(nil)
+end)
+
+-- Run after Roblox's built-in camera update, changing only camera direction.
+RunService:BindToRenderStep(RENDER_NAME, Enum.RenderPriority.Camera.Value + 1, function(dt)
+    local camera = workspace.CurrentCamera
+    if not camera then return end
+    if not enabled then
+        if selected then selectTarget(nil) end
+        return
+    end
+    if not aimHeld then
+        if selected and not inspectTarget(camera, selected) then selectTarget(nil) end
+        return
+    end
+
+    local chosen
+    if selected and (lockTarget or manuallySelected) then
+        chosen = inspectTarget(camera, selected)
+    end
+    if not chosen then
+        manuallySelected = false
+        chosen = candidates(camera)[1]
+    end
+    if not chosen then selectTarget(nil); return end
+    if selected ~= chosen.target then selectTarget(chosen.target) end
+
+    local origin = camera.CFrame.Position
+    local direction = chosen.part.Position - origin
+    if direction.Magnitude < 0.01 then return end
+    -- Higher smoothness means slower easing; zero means immediate camera alignment.
+    local tau = 0.025 + (smoothness / 100) * 0.425
+    local alpha = smoothness == 0 and 1 or 1 - math.exp(-dt / tau)
+    local goal = CFrame.lookAt(origin, chosen.part.Position, camera.CFrame.UpVector)
+    camera.CFrame = camera.CFrame:Lerp(goal, alpha)
+end)
+
+gui.Destroying:Connect(function()
+    for _, connection in ipairs(connections) do connection:Disconnect() end
+    if not playerGui:FindFirstChild("IBISAimLab") or playerGui:FindFirstChild("IBISAimLab") == gui then
+        RunService:UnbindFromRenderStep(RENDER_NAME)
+    end
+end)
