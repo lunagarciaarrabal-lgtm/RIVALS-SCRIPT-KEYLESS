@@ -95,16 +95,11 @@ status.Parent = main
 -- COLOR
 --========================================================
 
-local hue = 0
+local red = Color3.fromRGB(255, 0, 0)
 
-RunService.RenderStepped:Connect(function(dt)
-
-	local rainbow = Color3.fromHSV(0, 1, 1)
-
-	mainStroke.Color = rainbow
-	title.TextColor3 = rainbow
-	status.TextColor3 = rainbow
-end)
+mainStroke.Color = red
+title.TextColor3 = red
+status.TextColor3 = red
 
 --========================================================
 -- BUTTON CREATOR
