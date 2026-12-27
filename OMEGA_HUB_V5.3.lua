@@ -8482,15 +8482,7 @@ do
         if not ctx.Enabled() then return false end
         v48.v51.stopReplay()
         return true
-    if not ok then
-    return false, tostring(result)
-end
-
-if result == false then
-    return false, "Guardado rechazado"
-end
-
-return true, nil
+ end
     ctx.InputReport = v48.inputReport
     ctx.GetPlaceId = function() return game.PlaceId end
     ctx.GetGameId = function() return game.GameId end
