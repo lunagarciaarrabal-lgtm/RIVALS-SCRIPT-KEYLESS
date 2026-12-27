@@ -1146,7 +1146,7 @@ player.CharacterAdded:Connect(function(character)
 
 	task.delay(1.5, function()
 
-		if status then
+		if status.Parent and status.Text == "● SETTINGS RESTORED" then
 
 			if aimbotEnabled then
 				status.Text = "● AIMBOT READY"
