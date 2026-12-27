@@ -507,7 +507,8 @@ end)
 
 gui.Destroying:Connect(function()
     for _, connection in ipairs(connections) do connection:Disconnect() end
-    if not playerGui:FindFirstChild("IBISAimLab") or playerGui:FindFirstChild("IBISAimLab") == gui then
-        RunService:UnbindFromRenderStep(RENDER_NAME)
-    end
+   local actual = playerGui:FindFirstChild(RENDER_NAME)
+if actual == nil or actual == gui then
+    RunService:UnbindFromRenderStep(RENDER_NAME)
+end
 end)
