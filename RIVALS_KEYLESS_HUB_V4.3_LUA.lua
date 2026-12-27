@@ -180,7 +180,7 @@ local function savePreferences()
     _G.RivalsV4Preferences = saved
     if type(writefile) == "function" then
         local ok, err = pcall(function()
-            writefile(prefsFile, HttpService:JSONEncode(saved))
+            assert(writefile(prefsFile, HttpService:JSONEncode(saved)) ~= false, "Escritura rechazada")
         end)
         if ok then
             record("Preferencias JSON guardadas")
