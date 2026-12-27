@@ -113,7 +113,7 @@ local border=Instance.new('UIStroke',panel)
 border.Color=Color3.fromRGB(255,55,90);border.Thickness=2
 local title=Instance.new('TextLabel',panel)
 title.Size=UDim2.new(1,0,0,44);title.BackgroundTransparency=1
-title.Text='RIVALS PRIVATE | V6';title.TextSize=17
+title.Text='RIVALS PRIVATE | V3.2';title.TextSize=17
 title.TextColor3=Color3.fromRGB(255,80,110)
 title.Font=Enum.Font.GothamBold;title.Active=true
 
