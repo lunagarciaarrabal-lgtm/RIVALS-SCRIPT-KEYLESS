@@ -399,8 +399,26 @@ local function listen(signal, callback)
     table.insert(connections, signal:Connect(callback))
 end
 
+local function cancelKeyCapture()
+    if not capturingKey then return end
+    capturingKey = false
+    keyButton.Text = keyName(aimKey)
+end
+
+listen(panel:GetPropertyChangedSignal("Visible"), function()
+    if not panel.Visible then cancelKeyCapture() end
+end)
+
+listen(UIS.WindowFocusReleased, cancelKeyCapture)
+
 listen(UIS.InputBegan, function(input, processed)
+    if not panel.Visible then cancelKeyCapture() end
+    if UIS:GetFocusedTextBox() then
+        cancelKeyCapture()
+        return
+    end
     if capturingKey then
+        if processed and input.KeyCode ~= Enum.KeyCode.Escape then return end
         local newKey
         if input.UserInputType == Enum.UserInputType.Keyboard then
             newKey = input.KeyCode
