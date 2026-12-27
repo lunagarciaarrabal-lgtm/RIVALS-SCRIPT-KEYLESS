@@ -749,7 +749,7 @@ for _, target in ipairs(Players:GetPlayers()) do
 	watchPlayer(target)
 end
 
-Players.PlayerAdded:Connect(watchPlayer)
+listenHub(Players.PlayerAdded, watchPlayer)
 
 Players.PlayerRemoving:Connect(function(target)
 
