@@ -765,6 +765,12 @@ table.insert(connections,
 
 -- ESP
 
+table.insert(connections, Players.PlayerRemoving:Connect(function(p)
+    local object = highlights[p]
+    highlights[p] = nil
+    if object then object:Destroy() end
+end))
+
 local function updateESP()
     for _, p in ipairs(Players:GetPlayers()) do
         if p ~= me then
