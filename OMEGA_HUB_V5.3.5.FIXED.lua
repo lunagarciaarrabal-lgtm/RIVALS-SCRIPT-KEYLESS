@@ -2166,7 +2166,8 @@ local function launchMenu()
                 end
             end
         end
-        for k,v in pairs(params) do p[k]=v end
+        if fromImport then remember() end
+for k,v in pairs(params) do p[k]=v end
         for k in pairs(f) do f[k]=false end
         for k,v in pairs(switch) do f[k]=v end
         m.ammo=math.min(m.ammo,p.batch);x.pin=nil;maximized=false
