@@ -1212,3 +1212,42 @@ end)
 
 status.Text =
 	"● IBISHUB V5.9.1"
+
+--========================================================
+-- FINAL CLEANUP
+--========================================================
+
+gui.Destroying:Connect(function()
+    local wasFlying = flying
+
+    flying, following, aimbotEnabled = false, false, false
+    infiniteJump, espEnabled = false, false
+    upHeld, downHeld = false, false
+
+    if flyConnection then
+        flyConnection:Disconnect()
+    end
+
+    if followConnection then
+        followConnection:Disconnect()
+    end
+
+    if aimbotConnection then
+        aimbotConnection:Disconnect()
+    end
+
+    flyConnection = nil
+    followConnection = nil
+    aimbotConnection = nil
+
+    removeESP()
+
+    if wasFlying then
+        local character = player.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+
+        if humanoid then
+            humanoid.PlatformStand = false
+        end
+    end
+end)
