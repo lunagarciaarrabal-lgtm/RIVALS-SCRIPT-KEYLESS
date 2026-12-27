@@ -8189,15 +8189,7 @@ do
     ctx.TextInput = function(label, initial, callback, maxLength)
         return v48.v5.textInput(label, initial, callback, maxLength or 256)
     end
-    if not ok then
-    return false, tostring(result)
-end
-
-if result == false then
-    return false, "Guardado rechazado"
-end
-
-return true, nil
+    ctx.HttpService = HttpService
     ctx.InputReport = v48.inputReport
     ctx.GetPlaceId = function() return game.PlaceId end
     ctx.GetGameId = function() return game.GameId end
