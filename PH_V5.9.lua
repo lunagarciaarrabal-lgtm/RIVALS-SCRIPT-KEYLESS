@@ -1015,58 +1015,76 @@ end)
 -- DRAG
 --========================================================
 
-local dragging = false
-local dragStart
-local startPosition
+do
+    local pointer, origin, start
+    local links = {}
 
-title.InputBegan:Connect(function(input)
+    local function limit(pos)
+        local area = gui.AbsoluteSize
+        local size = main.AbsoluteSize
+        if area.X <= 0 or area.Y <= 0 then return end
 
-	if input.UserInputType ==
-		Enum.UserInputType.MouseButton1
-		or input.UserInputType ==
-		Enum.UserInputType.Touch then
+        main.Position = UDim2.fromOffset(
+            math.clamp(pos.X, 0, math.max(0, area.X - size.X)),
+            math.clamp(pos.Y, 0, math.max(0, area.Y - size.Y))
+        )
+    end
 
-		dragging = true
-		dragStart = input.Position
-		startPosition = main.Position
-	end
-end)
+    local function cancel()
+        pointer = nil
+    end
 
-title.InputEnded:Connect(function(input)
+    title.InputBegan:Connect(function(i)
+        if pointer then return end
+        local kind = i.UserInputType
 
-	if input.UserInputType ==
-		Enum.UserInputType.MouseButton1
-		or input.UserInputType ==
-		Enum.UserInputType.Touch then
+        if kind == Enum.UserInputType.MouseButton1
+            or kind == Enum.UserInputType.Touch then
+            pointer = i
+            origin = i.Position
+            start = main.AbsolutePosition - gui.AbsolutePosition
+        end
+    end)
 
-		dragging = false
-	end
-end)
+    links[1] = UIS.InputChanged:Connect(function(i)
+        if not pointer or not gui.Parent then return end
 
-UIS.InputChanged:Connect(function(input)
+        local mouse = pointer.UserInputType == Enum.UserInputType.MouseButton1
 
-	if not dragging then
-		return
-	end
+        if i == pointer or (mouse and i.UserInputType == Enum.UserInputType.MouseMovement) then
+            local delta = i.Position - origin
+            limit(start + Vector2.new(delta.X, delta.Y))
+        end
+    end)
 
-	if input.UserInputType ==
-		Enum.UserInputType.MouseMovement
-		or input.UserInputType ==
-		Enum.UserInputType.Touch then
+    links[2] = UIS.InputEnded:Connect(function(i)
+        if not pointer then return end
 
-		local delta =
-			input.Position - dragStart
+        local mouse = Enum.UserInputType.MouseButton1
 
-		main.Position =
-			UDim2.new(
-				startPosition.X.Scale,
-				startPosition.X.Offset + delta.X,
+        if i == pointer or (pointer.UserInputType == mouse and i.UserInputType == mouse) then
+            cancel()
+        end
+    end)
 
-				startPosition.Y.Scale,
-				startPosition.Y.Offset + delta.Y
-			)
-	end
-end)
+    links[3] = UIS.WindowFocusReleased:Connect(cancel)
+
+    local function resize()
+        cancel()
+        limit(main.AbsolutePosition - gui.AbsolutePosition)
+    end
+
+    main:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
+    gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
+
+    gui.Destroying:Connect(function()
+        cancel()
+
+        for _, link in ipairs(links) do
+            link:Disconnect()
+        end
+    end)
+end
 
 --========================================================
 -- ⭐ RESPAWN RESTORE
