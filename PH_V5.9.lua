@@ -95,7 +95,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -16, 0, 40)
 title.Position = UDim2.new(0, 8, 0, 3)
 title.BackgroundTransparency = 1
-title.Text = "IBISHUBV5.9.1"
+title.Text = "IBISHUB V5.9"
 title.TextScaled = true
 title.Font = Enum.Font.GothamBlack
 title.TextColor3 = Color3.new(1, 1, 1)
@@ -105,7 +105,7 @@ local status = Instance.new("TextLabel")
 status.Size = UDim2.new(1, -16, 0, 22)
 status.Position = UDim2.new(0, 8, 0, 44)
 status.BackgroundTransparency = 1
-status.Text = "●IBISHUB 5.9.1 READY"
+status.Text = "●IBISHUB 5.9 READY"
 status.TextScaled = true
 status.Font = Enum.Font.GothamBold
 status.TextColor3 = Color3.new(1, 1, 1)
@@ -1200,7 +1200,7 @@ listenHub(player.CharacterAdded, function(character)
 				status.Text = "● FLY READY"
 
 			else
-				status.Text = "● IBISHUB V5.9.1 READY"
+				status.Text = "● IBISHUB V5.9 READY"
 			end
 		end
 	end)
@@ -1211,7 +1211,7 @@ end)
 --========================================================
 
 status.Text =
-	"● IBISHUB V5.9.1"
+	"● IBISHUB V5.9"
 
 --========================================================
 -- FINAL CLEANUP
