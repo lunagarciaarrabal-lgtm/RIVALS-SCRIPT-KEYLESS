@@ -1110,7 +1110,7 @@ end
 -- ⭐ RESPAWN RESTORE
 --========================================================
 
-player.CharacterAdded:Connect(function(character)
+listenHub(player.CharacterAdded, function(character)
 
 	local humanoid =
 		character:WaitForChild(
