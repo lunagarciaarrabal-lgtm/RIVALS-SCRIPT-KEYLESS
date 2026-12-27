@@ -467,7 +467,7 @@ jumpButton.MouseButton1Click:Connect(function()
 	end
 end)
 
-UIS.JumpRequest:Connect(function()
+listenHub(UIS.JumpRequest, function()
 
 	if not infiniteJump then
 		return
