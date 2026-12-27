@@ -619,7 +619,7 @@ local function launchMenu()
     local upper=panel(root,"Top",0,0,660,34,nil,10)
     local logo=label(upper,"Omega","Ω",9,2,27,30,accent,23,true,"Center")
     label(upper,"Heading","OMEGA HUB",42,1,93,32,bright,13,true)
-    label(upper,"Version","5.3.1",137,2,42,30,muted,11,true)
+    label(upper,"Version","V5.3.2",137,2,42,30,muted,11,true)
     local badge=label(upper,"Mode","PRÁCTICA LOCAL",192,1,132,32,accent,10,true)
     local count=label(upper,"Enabled","",356,2,214,31,muted,11,false,"Right")
     local grip=panel(upper,"Drag",0,0,570,34,nil,7);grip.Active=true
