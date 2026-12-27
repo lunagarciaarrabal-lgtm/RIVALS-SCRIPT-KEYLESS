@@ -993,21 +993,18 @@ hideButton.MouseButton1Click:Connect(function()
 				not hidden
 		end
 	end
+main.Size = UDim2.fromOffset(250, hidden and 70 or 340)
+title.Size = UDim2.new(1, hidden and -60 or -16, 0, 40)
 
-	if hidden then
-
-		main.Size =
-			UDim2.new(0, 250, 0, 70)
-
-		hideButton.Text = "☰"
-
-	else
-
-		main.Size =
-			UDim2.new(0, 250, 0, 340)
-
-		hideButton.Text = "☰"
-	end
+if hidden then
+    hideButton.Position = UDim2.fromOffset(206, 5)
+    hideButton.Size = UDim2.fromOffset(36, 36)
+    hideButton.Text = "+"
+else
+    hideButton.Position = UDim2.fromOffset(130, 204)
+    hideButton.Size = UDim2.fromOffset(110, 36)
+    hideButton.Text = "-"
+end
 end)
 
 --========================================================
