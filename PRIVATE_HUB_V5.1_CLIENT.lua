@@ -8205,7 +8205,15 @@ return true, nil
         local writer = v48.resolve("writefile")
         if not writer then return false, "writefile no disponible" end
         local ok, result = pcall(writer, name, value)
-        return ok and result ~= false, ok and nil or tostring(result)
+        if not ok then
+    return false, tostring(result)
+end
+
+if result == false then
+    return false, "Guardado rechazado"
+end
+
+return true, nil
     end
     ctx.BeginReplay = function()
         if not ctx.Enabled() then return false end
