@@ -814,12 +814,38 @@ local function newRow(spec,index)
    local v=math.clamp(math.floor((spec.min+p*(spec.max-spec.min))/spec.step+.5)*spec.step,spec.min,spec.max)
    set(key,v)
   end
-  track.InputBegan:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch then
-   update(i.Position.X)
-   local c1,c2
-   c1=UIS.InputChanged:Connect(function(ch) if ch.UserInputType==Enum.UserInputType.MouseMovement or ch.UserInputType==Enum.UserInputType.Touch then update(ch.Position.X) end end)
-   c2=UIS.InputEnded:Connect(function(e) if e.UserInputType==Enum.UserInputType.MouseButton1 or e.UserInputType==Enum.UserInputType.Touch then c1:Disconnect();c2:Disconnect() end end)
-  end end)
+  local active, moving, ending, blur, visibility
+  local function releaseSlider()
+      active = nil
+      if moving then moving:Disconnect() end
+      if ending then ending:Disconnect() end
+      if blur then blur:Disconnect() end
+      if visibility then visibility:Disconnect() end
+      moving, ending, blur, visibility = nil, nil, nil, nil
+  end
+  track.Destroying:Connect(releaseSlider)
+  track.InputBegan:Connect(function(i)
+      if active or not desktop.Visible then return end
+      local mouse = i.UserInputType == Enum.UserInputType.MouseButton1
+      if not mouse and i.UserInputType ~= Enum.UserInputType.Touch then return end
+      active = i
+      moving = UIS.InputChanged:Connect(function(ch)
+          if not active or not track.Parent or not desktop.Visible then releaseSlider() return end
+          if ch == active or (mouse and ch.UserInputType == Enum.UserInputType.MouseMovement) then
+              update(ch.Position.X)
+          end
+      end)
+      ending = UIS.InputEnded:Connect(function(e)
+          if e == active or (mouse and e.UserInputType == Enum.UserInputType.MouseButton1) then
+              releaseSlider()
+          end
+      end)
+      blur = UIS.WindowFocusReleased:Connect(releaseSlider)
+      visibility = desktop:GetPropertyChangedSignal("Visible"):Connect(function()
+          if not desktop.Visible then releaseSlider() end
+      end)
+      update(i.Position.X)
+  end)
  elseif spec.kind=="input" or spec.kind=="readonly" then
   local box=make("TextBox",item,{Position=UDim2.new(1,-177,0,16),Size=UDim2.fromOffset(162,30),
    Text=tostring(spec.value or state[key] or ""),ClearTextOnFocus=false,BackgroundColor3=C.bg,BorderSizePixel=0,
