@@ -48,6 +48,26 @@ gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.Parent = playerGui
 
+local hubLinks = {}
+local hubClosed = false
+
+local function listenHub(signal, callback)
+    if hubClosed then return end
+    local link = signal:Connect(callback)
+    table.insert(hubLinks, link)
+    return link
+end
+
+gui.Destroying:Connect(function()
+    hubClosed = true
+
+    for _, link in ipairs(hubLinks) do
+        link:Disconnect()
+    end
+
+    table.clear(hubLinks)
+end)
+
 local main = Instance.new("Frame")
 main.Size = UDim2.new(0, 250, 0, 340)
 main.Position = UDim2.new(0.5, -81, 0.5, -110)
