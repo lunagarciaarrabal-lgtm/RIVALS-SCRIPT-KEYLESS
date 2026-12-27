@@ -7,7 +7,6 @@ local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 
-end
 local TAG = "AimTarget"
 local RENDER_NAME = "IBISHUBV5.8.4"
 local enabled, lockTarget, wallCheck, dynamicSwitch = false, true, true, true
