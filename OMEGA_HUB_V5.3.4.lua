@@ -1295,7 +1295,7 @@ local function launchMenu()
         if #aux.prev>=32 then table.remove(aux.prev,1) end
         aux.prev[#aux.prev+1]=snapshot();aux.next={}
     end
-    local function apply(slot)
+    local function apply(slot, fromImport)
         if type(slot)~="table" or type(slot.flags)~="table" or type(slot.options)~="table" then return false end
         local params,switch=copy(p),{}
         for _,a in ipairs(controls) do
