@@ -1,6 +1,10 @@
 -- v5.5 REBORN (V1)
 
 
+if typeof(script) ~= "Instance" or not script:IsA("LocalScript") then
+    warn("Se necesita un LocalScript en StarterPlayerScripts.")
+    return
+end
 local Players = game:GetService("Players")
 local Run = game:GetService("RunService")
 local Input = game:GetService("UserInputService")
@@ -563,7 +567,7 @@ local function buildUI()
         end
     end
     txt(head,"Brand","PRIVATE HUB",67,4,162,28,21)
-    txt(head,"Edition","IBISHUB    /    V1    REBORN",68,29,220,17,10,muted)
+    txt(head,"Edition","IBISHUB    /    V5.5    REBORN",68,29,220,17,10,muted)
     I.accent=rect(I.win,"Stripe",16,54,132,2,tint())
     I.search=field(I.win,"Search","Buscar una función",370,11,220,32)
     I.search.BackgroundColor3=panelColor
