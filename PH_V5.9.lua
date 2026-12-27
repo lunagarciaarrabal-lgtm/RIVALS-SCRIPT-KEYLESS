@@ -751,7 +751,7 @@ end
 
 listenHub(Players.PlayerAdded, watchPlayer)
 
-Players.PlayerRemoving:Connect(function(target)
+listenHub(Players.PlayerRemoving, function(target)
 
 	if espObjects[target] then
 
