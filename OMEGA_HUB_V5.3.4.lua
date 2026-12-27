@@ -1221,7 +1221,7 @@ local function launchMenu()
     ui.name=label(upper,"Suite","RIVALS SCRIPTS",315,0,166,60,bright,13,true,"Center")
     ui.omegaL=label(upper,"MarkLeft","Ω",311,0,28,60,muted,18,true,"Center")
     ui.omegaR=label(upper,"MarkRight","Ω",457,0,28,60,muted,18,true,"Center")
-    local badge=label(upper,"Version","v5.3.3",493,0,68,60,accent,13,true,"Center")
+    local badge=label(upper,"Version","V5.3.4",493,0,68,60,accent,13,true,"Center")
     for j,x in ipairs({160,302,493,561,808}) do
         ui.cuts[j]=panel(upper,"Separator",x,11,1,38,edge)
     end
@@ -1324,7 +1324,7 @@ for k,v in pairs(params) do p[k]=v end
     local function command(id)
         if id=="report" then
             local ok,str=pcall(function()
-                return game:GetService("HttpService"):JSONEncode({version="5.3.3",runtime=math.floor(aux.uptime),
+                return game:GetService("HttpService"):JSONEncode({version="5.3.4",runtime=math.floor(aux.uptime),
                     fps=ui.fps.Text,ping=aux.ping,rounds=m.turn,wins=m.wins,shots=m.shots,hits=m.hits,
                     damage=x.damage,bots=#m.bots,events=x.log})
             end)
