@@ -573,7 +573,7 @@ local function launch()
     local upper=panel(root,"Top",0,0,830,56,nil,7)
     ui.logo=label(upper,"Omega","Ω",14,0,35,56,29,skin.accent,true,"Center")
     ui.title=label(upper,"Title","OMEGA HUB",55,0,111,56,15,bright,true)
-    ui.ver=label(upper,"Version","5.4.2",163,0,54,56,12,skin.accent,true)
+    ui.ver=label(upper,"Version","V5.3.6",163,0,54,56,12,skin.accent,true)
     ui.user=label(upper,"Name","",220,0,142,56,12,muted,true)
     ui.key=label(upper,"Key","",366,0,327,56,11,muted,true,"Right")
     ui.grip=panel(upper,"Handle",0,0,700,54,nil,3);ui.grip.Active=true
