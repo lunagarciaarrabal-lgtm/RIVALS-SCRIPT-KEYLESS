@@ -696,7 +696,7 @@ local function launchMenu()
     ui.name=label(upper,"Suite","RIVALS SCRIPTS",315,0,166,60,bright,13,true,"Center")
     ui.omegaL=label(upper,"MarkLeft","Ω",311,0,28,60,muted,18,true,"Center")
     ui.omegaR=label(upper,"MarkRight","Ω",457,0,28,60,muted,18,true,"Center")
-    local badge=label(upper,"Version","v5.3.2",493,0,68,60,accent,13,true,"Center")
+    local badge=label(upper,"Version","V5.3.3",493,0,68,60,accent,13,true,"Center")
     for j,x in ipairs({160,302,493,561,808}) do
         ui.cuts[j]=panel(upper,"Separator",x,11,1,38,edge)
     end
