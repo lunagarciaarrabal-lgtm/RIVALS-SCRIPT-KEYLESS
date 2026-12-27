@@ -735,7 +735,7 @@ local function watchPlayer(target)
 		return
 	end
 
-	target.CharacterAdded:Connect(function()
+	listenHub(target.CharacterAdded, function()
 
 		task.wait(0.5)
 
