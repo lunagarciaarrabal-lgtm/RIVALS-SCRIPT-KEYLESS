@@ -2251,8 +2251,11 @@ local function launchMenu()
             p.share=ok and str or "";m.say(ok and "Selecciona Datos y copia el texto." or "No se pudo exportar.")
         elseif id=="import" then
             local ok,obj=pcall(function() return game:GetService("HttpService"):JSONDecode(p.share) end)
-            if ok then remember() end
-            if ok and apply(obj) then m.say("Preferencias importadas.") else m.say("JSON incorrecto. Revisa los datos.") end
+            if ok and apply(obj, true) then
+    m.say("Preferencias importadas.")
+else
+    m.say("JSON incorrecto. Revisa los datos.")
+end
         elseif id=="gameID" then
             p.share=tostring(game.PlaceId);m.say("El ID está en Datos. Selecciónalo y cópialo.")
         elseif id=="music" then
