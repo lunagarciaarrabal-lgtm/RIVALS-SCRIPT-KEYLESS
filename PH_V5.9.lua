@@ -958,18 +958,27 @@ end)
 -- INFO
 --========================================================
 
+local infoTicket = 0
+local previousStatus
+
 infoButton.MouseButton1Click:Connect(function()
+    infoTicket = infoTicket + 1
+    local ticket = infoTicket
+    local message = "● INFORMACIÓN · IBISHUB"
 
-	status.Text =
-		"● IBISHUB V5.9.1 ACTIVE"
+    if status.Text ~= message then
+        previousStatus = status.Text
+    end
 
-	task.delay(1.5, function()
+    status.Text = message
 
-		if status then
-			status.Text =
-				"● IBISHUB V5.9.1"
-		end
-	end)
+    task.delay(1.5, function()
+        if ticket == infoTicket
+            and status.Parent
+            and status.Text == message then
+            status.Text = previousStatus or "● READY"
+        end
+    end)
 end)
 
 --========================================================
