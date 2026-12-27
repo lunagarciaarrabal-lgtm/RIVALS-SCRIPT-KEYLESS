@@ -1,6 +1,10 @@
 -- IBIS HUB | Práctica local. Roblox Studio > StarterPlayer > StarterPlayerScripts > LocalScript.
 -- Pega todo y usa F5. Se puede cerrar y volver a abrir con la tecla I.
 -- Los dos modelos y la cámara viven en un ViewportFrame dentro de PlayerGui.
+if typeof(script) ~= "Instance" or not script:IsA("LocalScript") then
+    warn("Se necesita un LocalScript en StarterPlayerScripts.")
+    return
+end
 local run=game:GetService("RunService")
 if not run:IsStudio() or not run:IsClient() then return end
 local me=game:GetService("Players").LocalPlayer
