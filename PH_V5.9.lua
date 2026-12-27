@@ -138,16 +138,7 @@ local function createButton(text, x, y, width, height)
 	stroke.Thickness = 2
 	stroke.Parent = button
 
-	local buttonHue = math.random()
-
-	RunService.RenderStepped:Connect(function(dt)
-
-
-		stroke.Color =
-			Color3.fromHSV(
-                Color3.fromHSV(0, 1, 1)
-			)
-	end)
+	stroke.Color = Color3.fromRGB(255, 0, 0)
 
 	return button
 end
