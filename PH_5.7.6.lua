@@ -1,6 +1,10 @@
 -- IBIS HUB | Práctica local. StarterPlayer > StarterPlayerScripts > LocalScript.
 -- Funciona en el cliente de tu experiencia publicada. Pulsa I para cerrar o volver a abrir el panel.
 -- Los dos modelos y la cámara viven en un ViewportFrame dentro de PlayerGui.
+if typeof(script) ~= "Instance" or not script:IsA("LocalScript") then
+    warn("Se necesita un LocalScript en StarterPlayerScripts.")
+    return
+end
 local run=game:GetService("RunService")
 if not run:IsClient() then return end
 local me=game:GetService("Players").LocalPlayer
