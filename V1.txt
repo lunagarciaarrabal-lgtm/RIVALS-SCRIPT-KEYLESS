@@ -22,6 +22,10 @@ local highlights = {}
 local flySpeed = 65
 
 -- INTERFAZ
+if me:WaitForChild("PlayerGui"):FindFirstChild("PrivateAdminMenu") then
+    warn("V1 ya está abierta.")
+    return
+end
 local gui = Instance.new("ScreenGui")
 gui.Name = "PrivateAdminMenu"
 gui.ResetOnSpawn = false
@@ -163,8 +167,9 @@ local function stopFly()
     if attachment then attachment:Destroy() attachment = nil end
 end
 
-RunService.RenderStepped:Connect(function()
-    if not camera then camera = workspace.CurrentCamera end
+local draw = RunService.RenderStepped:Connect(function()
+    camera = workspace.CurrentCamera
+    if not camera then return end
 
     updateESP()
 
@@ -211,7 +216,7 @@ RunService.RenderStepped:Connect(function()
     end
 end)
 
-Players.PlayerRemoving:Connect(function(p)
+local leaving = Players.PlayerRemoving:Connect(function(p)
     if highlights[p] then
         highlights[p]:Destroy()
         highlights[p] = nil
@@ -219,5 +224,14 @@ Players.PlayerRemoving:Connect(function(p)
     if target == p then
         target = nil
         selected.Text = "Target: AUTO"
+    end
+end)
+gui.Destroying:Connect(function()
+    draw:Disconnect()
+    leaving:Disconnect()
+    stopFly()
+    for p, object in pairs(highlights) do
+        object:Destroy()
+        highlights[p] = nil
     end
 end)
