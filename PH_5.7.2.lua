@@ -351,10 +351,16 @@ local me = Players.LocalPlayer
 local playerGui = me:WaitForChild("PlayerGui")
 local remote = game:GetService("ReplicatedStorage"):WaitForChild("IbisRageAction",15)
 if not remote then warn("IBIS HUB: revisa el script del servidor.") return end
-while me:GetAttribute("IbisRageEnabled")==nil do
-    me:GetAttributeChangedSignal("IbisRageEnabled"):Wait()
+do
+    local deadline = os.clock() + 12
+    while me:GetAttribute("IbisRageEnabled") == nil and os.clock() < deadline do
+        task.wait(0.1)
+    end
+    if me:GetAttribute("IbisRageEnabled") ~= true then
+        warn("El servidor no ha confirmado el permiso.")
+        return
+    end
 end
-if not me:GetAttribute("IbisRageEnabled") then return end
 local interval = remote:GetAttribute("Interval") or 0.5
 local DELAY = 1.5
 local chosen,auto,expanded,mini,rage=nil,false,false,false,false
