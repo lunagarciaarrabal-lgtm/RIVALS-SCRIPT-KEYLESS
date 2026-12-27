@@ -64,7 +64,7 @@ local function button(parent, text, x, y, w, h, callback)
 end
 
 local gui = make("ScreenGui", playerGui, {
-    Name = "IBISHUB5.8.2", ResetOnSpawn = false, IgnoreGuiInset = true,
+    Name = RENDER_NAME, ResetOnSpawn = false, IgnoreGuiInset = true,
     ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 20,
 })
 
