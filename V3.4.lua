@@ -114,7 +114,7 @@ local border=Instance.new('UIStroke',panel)
 border.Color=Color3.fromRGB(255,55,90);border.Thickness=2
 local title=Instance.new('TextLabel',panel)
 title.Size=UDim2.new(1,-46,0,44);title.BackgroundTransparency=1
-title.Text='IBIS HUB';title.TextSize=22
+title.Text='IBIS HUB V3.4';title.TextSize=22
 title.TextColor3=Color3.fromRGB(255,45,85)
 title.Font=Enum.Font.GothamBlack;title.Active=true
 title.TextXAlignment=Enum.TextXAlignment.Center
