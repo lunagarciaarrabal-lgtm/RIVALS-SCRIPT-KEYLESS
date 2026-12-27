@@ -2481,8 +2481,14 @@ local function launchMenu()
             a.edit.ClearTextOnFocus=false;a.edit.MultiLine=false
             on(a.edit.FocusLost,function()
                 if not alive then return end
-                remember()
-                if r.id=="share" then p.share=a.edit.Text:sub(1,32000)
+                if r.id ~= "share" then remember() end
+if r.id == "share" then
+    if #a.edit.Text > 32000 then
+        p.share = ""
+        m.say("Datos demasiado largos. Máximo 32000 bytes.")
+        return
+    end
+    p.share = a.edit.Text
                 elseif r.id=="song" or r.id=="emoteId" then p[r.id]=a.edit.Text:gsub("%D",""):sub(1,18)
                 elseif r.id=="serverId" then
                     local value=a.edit.Text:gsub("%s",""):sub(1,64)
