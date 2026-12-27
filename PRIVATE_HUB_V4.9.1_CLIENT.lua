@@ -532,7 +532,7 @@ local function savePreferences()
     v44.lastSaved = copyTable(saved)
     if type(writefile) == "function" then
         local ok, err = pcall(function()
-            writefile(prefsFile, HttpService:JSONEncode(saved))
+            assert(writefile(prefsFile, HttpService:JSONEncode(saved)) ~= false, "Escritura rechazada")
         end)
         if ok then
             record("Preferencias JSON guardadas")
@@ -1932,7 +1932,10 @@ do
     local function saveProfiles()
         _G.PrivateHubV49ClientProfiles=sanitizeProfiles(v44.profiles)
         if type(writefile)=="function" then
-            local ok,err=pcall(function() writefile(profilesFile,HttpService:JSONEncode(v44.profiles)) end)
+            local ok, err = pcall(function()
+                assert(writefile(profilesFile, HttpService:JSONEncode(v44.profiles)) ~= false,
+                    "Escritura rechazada")
+            end)
             if ok then return "Profiles saved to JSON and session" end
             record("Profile JSON: "..tostring(err),true)
         end
