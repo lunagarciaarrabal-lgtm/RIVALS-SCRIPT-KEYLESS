@@ -10,10 +10,6 @@ local Http = game:GetService("HttpService")
 local Action = game:GetService("ContextActionService")
 local Tween = game:GetService("TweenService")
 local World = game:GetService("Workspace")
-if not Run:IsClient() or not script or not script:IsA("LocalScript") then
-    warn("Private Hub V1 necesita un LocalScript en StarterPlayerScripts.")
-    return
-end
 local me = Players.LocalPlayer
 local host = me:WaitForChild("PlayerGui")
 while not World.CurrentCamera do Run.RenderStepped:Wait() end
