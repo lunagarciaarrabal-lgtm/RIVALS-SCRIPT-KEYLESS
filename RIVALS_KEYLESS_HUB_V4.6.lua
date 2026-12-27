@@ -1878,13 +1878,20 @@ do
 
     -- Named, bounded profiles; normalized visual data only. Stored separately.
     local profilesFile = "RivalsPrivateHubV45Profiles.json"
+    local function profileLabel(text)
+        text = text:gsub("[%c]", " ")
+        if not utf8.len(text) then return "Perfil" end
+        local cut = utf8.offset(text, 25)
+        return cut and text:sub(1, cut - 1) or text
+    end
+
     local function sanitizeProfiles(source)
         local out={}
         if type(source)~="table" then return out end
         for i=1,3 do
             local value=source[tostring(i)] or source[i]
             if type(value)=="table" and type(value.data)=="table" then
-                local name=type(value.name)=="string" and value.name:gsub("[%c]"," "):sub(1,24) or ("Profile "..i)
+                local name = type(value.name) == "string" and profileLabel(value.name) or ("Profile "..i)
                 out[tostring(i)]={name=name,data=normalizedPreferences(value.data)}
             end
         end
@@ -1920,7 +1927,7 @@ do
     end
     slotButton=button("PROFILE SLOT",function() profileSlot=profileSlot%3+1; refreshProfile() end)
     button("SAVE PROFILE",function()
-        local name=profileName.Text:gsub("[%c]"," "):sub(1,24)
+        local name = profileLabel(profileName.Text)
         if not name:match("%S") then name="Profile "..profileSlot end
         v44.profiles[tostring(profileSlot)]={name=name,data=normalizedPreferences(settings)}
         profileStatus.Text=saveProfiles()
