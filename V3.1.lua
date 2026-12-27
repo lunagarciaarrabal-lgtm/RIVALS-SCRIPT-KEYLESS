@@ -134,7 +134,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -12, 0, 45)
 title.Position = UDim2.fromOffset(6, 0)
 title.BackgroundTransparency = 1
-title.Text = "RIVALS | PRIVATE HACKS V4"
+title.Text = "RIVALS | PRIVATE HACKS V3.1.2"
 title.TextColor3 = Color3.fromRGB(255, 65, 95)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 16
@@ -322,6 +322,12 @@ table.insert(connections,
 )
 
 -- ESP
+
+table.insert(connections, Players.PlayerRemoving:Connect(function(p)
+    local object = highlights[p]
+    highlights[p] = nil
+    if object then object:Destroy() end
+end))
 
 local function updateESP()
     for _, p in ipairs(Players:GetPlayers()) do
