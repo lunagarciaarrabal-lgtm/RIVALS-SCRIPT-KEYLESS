@@ -257,7 +257,7 @@ local frame = new("Frame", gui, {
 round(frame, 12)
 local stroke = new("UIStroke", frame, {Color = accent(), Thickness = 1.6})
 local header = new("Frame", frame, {Size = UDim2.new(1, 0, 0, 55), BackgroundTransparency = 1, Active = true})
-local title = label(header, "PRIVATE HUB V5", UDim2.fromOffset(14, 6), UDim2.new(1, -115, 0, 25), {Font = Enum.Font.GothamBold, TextSize = 19, TextColor3 = accent(), Active = true})
+local title = label(header, "PRIVATE HUB V4.1.2", UDim2.fromOffset(14, 6), UDim2.new(1, -115, 0, 25), {Font = Enum.Font.GothamBold, TextSize = 19, TextColor3 = accent(), Active = true})
 local subtitle = label(header, "PRIVATE EDITION  /  TRAINING", UDim2.fromOffset(15, 31), UDim2.new(1, -100, 0, 15), {TextSize = 10, TextColor3 = MUTED})
 local openButton = rawButton(gui, "V5", UDim2.fromOffset(10, 110), UDim2.fromOffset(46, 34))
 openButton.Visible = false;
