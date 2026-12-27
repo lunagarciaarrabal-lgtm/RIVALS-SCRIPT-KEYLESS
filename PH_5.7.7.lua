@@ -232,9 +232,18 @@ local Players=game:GetService("Players")
 local UIS=game:GetService("UserInputService")
 local Run=game:GetService("RunService")
 local me=Players.LocalPlayer
-local remote=game:GetService("ReplicatedStorage"):WaitForChild("IbisMotionV2")
-while me:GetAttribute("IbisCanUseV2")==nil do me:GetAttributeChangedSignal("IbisCanUseV2"):Wait() end
-if not me:GetAttribute("IbisCanUseV2") then return end
+local remote = game:GetService("ReplicatedStorage"):WaitForChild("IbisMotionV2", 15)
+if not remote then warn("Falta el componente del servidor.") return end
+do
+    local deadline = os.clock() + 12
+    while me:GetAttribute("IbisCanUseV2") == nil and os.clock() < deadline do
+        task.wait(0.1)
+    end
+    if me:GetAttribute("IbisCanUseV2") ~= true then
+        warn("El servidor no ha confirmado el permiso.")
+        return
+    end
+end
 local pg=me:WaitForChild("PlayerGui")
 if pg:FindFirstChild("IbisTargetV2") then return end
 local chosen,auto,expanded,mini=nil,false,false,false
